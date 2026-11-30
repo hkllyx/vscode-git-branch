@@ -83,9 +83,14 @@ button:disabled { color: var(--vscode-disabledForeground, var(--muted)); cursor:
   white-space: nowrap;
 }
 button.control:enabled:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground)); }
-.control.repo, .control.range { display: inline-flex; align-items: center; gap: 3px; min-width: 0; padding-inline: 6px; }
-.control.repo { max-width: min(42vw, 144px); }
-.control.range { max-width: min(42vw, 192px); }
+.control.range {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: min(42vw, 192px);
+  padding-inline: 6px;
+}
 .selector-chevron { flex: 0 0 auto; }
 .control.icon { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 .has-codicons .control.icon { width: 26px; padding: 0; }

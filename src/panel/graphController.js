@@ -342,7 +342,7 @@ class GraphController {
       refs.set(snapshot.head.oid, [{ kind: 'head', name: 'HEAD', current: true }, ...badges]);
     }
     return {
-      repository: repo?.name, repositoryPath: repo?.root.fsPath, repositoryCount: this.registry.repositories.size,
+      repository: repo?.name,
       range: this.target?.label || 'HEAD', rangeKey: this.range, shallow: Boolean(snapshot?.shallow), head: snapshot?.head,
       canCompare: Boolean(this.comparisonBase()), pickingEndpoint: Boolean(this.endpointPick),
       compareDraft: this.endpointPick?.base?.label,
@@ -809,7 +809,6 @@ class GraphController {
     }
     if (!this.visible || message.generation !== this.generation || message.repoId !== this.repo?.id) return;
     switch (message.type) {
-      case 'chooseRepository': return this.ui.chooseRepository();
       case 'chooseRange': return this.comparison || this.endpointPick ? this.pickComparisonEndpoint('left') : this.ui.chooseRange();
       case 'chooseTarget':
         if (this.comparison) return this.pickComparisonEndpoint('right');
@@ -901,7 +900,6 @@ class GraphController {
 </head>
 <body>
 <header id="toolbar" class="toolbar" aria-label="${htmlText('history.toolbar')}">
-  <button id="repo" class="control repo" type="button" title="${htmlText('repo.pick')}">${htmlText('repo.pick')} ▾</button>
   <button id="range" class="control range" type="button" title="${htmlText('history.pickRange')}">${escapeHtml(this.target?.label || 'HEAD')} ▾</button>
   <button id="target" class="control range" type="button" title="${htmlText('history.selectTarget')}" hidden>${htmlText('history.selectTarget')} ▾</button>
   <div class="filters" role="search">

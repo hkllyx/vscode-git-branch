@@ -339,18 +339,16 @@
     const mode = meta.compare;
     const comparing = Boolean(mode || meta.compareDraft);
     const picking = Boolean(meta.pickingEndpoint);
-    const selector = (id, label, { title = label, ariaLabel = title, disabled = !ready || picking, hidden = false } = {}) => {
+    const selector = (id, label, { title = label, hidden = false } = {}) => {
       const control = $(id);
       control.hidden = hidden;
-      control.disabled = disabled;
+      control.disabled = !ready || picking;
       control.title = title;
-      control.setAttribute('aria-label', ariaLabel);
+      control.setAttribute('aria-label', title);
       control.replaceChildren(el('span', 'ellipsis', label), codicon('chevron-down', 'selector-chevron'));
     };
-    const repo = meta.repository || t('repo.pick');
     const base = mode?.left.label ?? meta.compareDraft ?? meta.range ?? t('history.pickRange');
     const target = mode?.right.label ?? t('history.selectTarget');
-    selector('repo', repo, { title: meta.repositoryPath, ariaLabel: repo, disabled: !meta.repositoryCount, hidden: comparing });
     selector('range', base, { title: comparing ? t('history.baseLabel', { name: base }) : base });
     selector('target', target, { title: mode ? t('history.targetLabel', { name: target }) : target, hidden: !comparing });
     filterInput.disabled = !ready;
@@ -706,7 +704,7 @@
     if (!event.target.closest('button, summary, a') && window.getSelection()?.isCollapsed) list.focus({ preventScroll: true });
   });
 
-  for (const [id, intent] of Object.entries({ repo: 'chooseRepository', range: 'chooseRange', target: 'chooseTarget', refresh: 'refresh',
+  for (const [id, intent] of Object.entries({ range: 'chooseRange', target: 'chooseTarget', refresh: 'refresh',
     'start-compare': 'startComparison', swap: 'swap', 'exit-compare': 'exitComparison', 'commit-columns': 'chooseColumns' })) {
     $(id).addEventListener('click', () => send(intent));
   }
