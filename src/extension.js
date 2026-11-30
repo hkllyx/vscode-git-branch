@@ -10,6 +10,7 @@ const { refSections, sectionRefs, refAppearance } = require('./views/refPresenta
 const { GraphController } = require('./panel/graphController');
 const { HistoryDocuments, SCHEME } = require('./panel/historyDocuments');
 const { HEADS } = require('./git/refs');
+const { pathsOverlap } = require('./git/updateChanges');
 const { RESET_MODES } = require('./git/historyActions');
 const { SelectedChanges } = require('./git/selectedChanges');
 const { ALL, WORKTREE, resolveComparisonEndpoint } = require('./panel/historyState');
@@ -234,12 +235,15 @@ class WorkbenchActions {
     if (ref) await this.applyRange(repo, ref, false);
   }
 
-  checkEditors(repo) {
+  checkEditors(repo, affected) {
     this.assertActive(repo);
+    if (affected?.length === 0) return;
     const dirty = vscode.workspace.textDocuments.some(doc => {
       if (!doc.isDirty || doc.isUntitled || doc.uri.scheme !== repo.root.scheme || doc.uri.authority !== repo.root.authority) return false;
       const relative = path.relative(repo.root.fsPath, doc.uri.fsPath);
-      return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+      const contained = relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+      // The editor URI can retain a different spelling on a case-insensitive filesystem.
+      return contained && (!affected || pathsOverlap([relative.split(path.sep).join('/')], affected, true));
     });
     if (dirty) throw new BranchError(t('repo.unsavedEditors'));
   }
@@ -308,7 +312,7 @@ class WorkbenchActions {
       this.assertActive(repo);
       const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: false },
         () => this.registry.write(repo, task));
-      if (result.warning) void vscode.window.showWarningMessage(result.message);
+      if (result.warning) { if (!result.merge) void vscode.window.showWarningMessage(result.message); }
       else if (notify) void vscode.window.showInformationMessage(result.message);
       return result;
     } catch (error) { await this.report(error, repo); }
@@ -329,7 +333,7 @@ class WorkbenchActions {
   async offerCheckout(repo, name, oid) {
     const checkout = t('action.checkoutButton');
     if (await vscode.window.showInformationMessage(t('action.checkoutCreated', { name, repo: repo.name }), checkout) !== checkout) return;
-    this.checkEditors(repo);
+    this.assertActive(repo);
     const plan = await repo.actions.prepareCheckout(HEADS + name);
     if (!plan.already && plan.tip.oid !== oid) throw new BranchError(t('git.changed', { what: t('git.changedBranchTip') }));
     await this.runCheckout(repo, plan);
@@ -337,7 +341,7 @@ class WorkbenchActions {
 
   async runCheckout(repo, plan) {
     if (plan.already) { void vscode.window.showInformationMessage(t('action.alreadyCheckedOut', { name: plan.name })); return; }
-    await this.run(repo, t('action.checkingOut', { name: plan.name }), git => git.checkout(plan, () => this.checkEditors(repo)));
+    await this.run(repo, t('action.checkingOut', { name: plan.name }), git => git.checkout(plan, affected => this.checkEditors(repo, affected)));
   }
 
   async checkout(node) {
@@ -348,7 +352,6 @@ class WorkbenchActions {
     this.assertActive(repo);
     const actions = repo.actions;
     const plan = ref.startsWith('refs/remotes/') ? await actions.prepareRemoteCheckout(ref) : await actions.prepareCheckout(ref);
-    if (!plan.already) this.checkEditors(repo);
     await this.runCheckout(repo, plan);
   }
 
@@ -400,32 +403,40 @@ class WorkbenchActions {
     const repo = await this.repo(node);
     if (!repo) return;
     const plan = await repo.actions.prepareUpdate(node?.ref);
-    if (plan.work) this.checkEditors(repo);
     await this.run(repo, t('action.pulling', { name: plan.tip.name }),
-      git => git.update(plan, () => this.checkEditors(repo), () => this.confirmStash(repo, plan.tip.name)));
+      git => git.update(plan, affected => this.checkEditors(repo, affected), () => this.confirmStash(repo, plan.tip.name)));
   }
 
   async checkoutUpdate(node) {
     if (!node) return;
     const repo = await this.repo(node);
-    this.checkEditors(repo);
     const plan = await repo.actions.prepareCheckoutUpdate(node.ref);
     const { tip } = plan.update;
     await this.run(repo, t('action.pulling', { name: tip.name }),
-      git => git.checkoutAndUpdate(plan, () => this.checkEditors(repo), () => this.confirmStash(repo, tip.name)));
+      git => git.checkoutAndUpdate(plan, affected => this.checkEditors(repo, affected), () => this.confirmStash(repo, tip.name)));
   }
 
   async integrate(node, mode, fetch) {
     if (!node) return;
     const repo = await this.repo(node);
-    this.checkEditors(repo);
     const plan = await repo.actions.prepareIntegration(node.ref, mode, fetch);
     const rebase = mode === 'rebase';
     const title = fetch ? t(rebase ? 'command.pullRebase' : 'command.pullMerge') : t(rebase ? 'command.rebaseCurrent' : 'command.mergeIntoCurrent');
-    await this.run(repo, `${title}…`, git => git.integrate(plan, () => this.checkEditors(repo), oid => this.confirm(repo, title, [
+    const result = await this.run(repo, `${title}…`, git => git.integrate(plan, affected => this.checkEditors(repo, affected), oid => this.confirm(repo, title, [
       t('action.integrationCurrentLabel', { name: plan.current.name, oid: shortOid(plan.current.oid) }),
       t('action.integrationSource', { name: plan.tip.name, oid: shortOid(oid) }), t('action.rebaseRewrite')
     ], t('action.rebaseButton'))));
+    if (result?.merge) await this.resolveMerge(repo, result);
+  }
+
+  async resolveMerge(repo, result) {
+    const resolve = t('action.mergeResolve');
+    const abort = t('action.mergeAbort');
+    const answer = await vscode.window.showWarningMessage(t('action.mergeConflict'), {
+      modal: true, detail: [t('repo.confirmLabel', { name: repo.name, path: repo.root.fsPath }), result.message].join('\n')
+    }, resolve, abort);
+    if (answer === resolve) await vscode.commands.executeCommand('workbench.view.scm');
+    if (answer === abort) await this.run(repo, abort, git => git.abortMerge(result.merge, () => this.checkEditors(repo)));
   }
 
   async newWorktree(node) {

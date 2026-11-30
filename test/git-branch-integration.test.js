@@ -191,12 +191,15 @@ test('Rebase prompts only for a rewrite; cancelled remote rebase keeps the fetch
   const { actions } = local;
   const fast = await seed.commit('fast forward to remote topic', { 'new.txt': 'remote\n' });
   await seed.git('push', 'origin', 'topic');
+  await local.write('common.txt', 'unrelated local edit\n');
   const prompt = () => assert.fail('fast-forward and already-contained targets must not ask to rewrite history');
   const forward = await actions.integrate(await actions.prepareIntegration(tracking('topic'), 'rebase', true), undefined, prompt);
   assert.equal(forward.warning, undefined, forward.message);
   assert.equal(await local.head(), fast);
+  assert.equal(await local.read('common.txt'), 'unrelated local edit\n');
   const unchanged = await actions.integrate(await actions.prepareIntegration(tracking('topic'), 'rebase', false), undefined, prompt);
   assert.match(unchanged.message, /already/);
+  await local.git('restore', '--', 'common.txt');
   const ours = await local.commit('local work after fast forward', { 'mine.txt': 'mine' });
   const theirs = await seed.commit('new remote work', { 'theirs.txt': 'theirs' });
   await seed.git('push', 'origin', 'topic');
@@ -213,14 +216,15 @@ test('Rebase prompts only for a rewrite; cancelled remote rebase keeps the fetch
   assert.equal(await local.git('for-each-ref', 'refs/git-branch/'), '');
 });
 
-test('merge and rebase preserve Git conflict states and support native abort without moving the source', async t => {
+test('merge and rebase preserve Git conflict states and abort without losing unrelated local edits', async t => {
   const { local } = await topicPair(t);
   await local.git('switch', 'topic');
   const theirs = await local.commit('them', { 'common.txt': 'them\n' });
   await local.git('switch', 'main');
-  const ours = await local.commit('us', { 'common.txt': 'us\n' });
+  const ours = await local.commit('us', { 'common.txt': 'us\n', 'unrelated.txt': 'committed\n' });
   const { actions } = local;
   for (const [operation, marker] of [['merge', 'MERGE_HEAD'], ['rebase', 'rebase-merge']]) {
+    if (operation === 'merge') await local.write('unrelated.txt', 'working copy\n');
     const result = await actions.integrate(await actions.prepareIntegration(branch('topic'), operation, false), undefined, () => {
       assert.equal(operation, 'rebase');
       return true;
@@ -230,27 +234,50 @@ test('merge and rebase preserve Git conflict states and support native abort wit
     const work = await local.reads.workingState(local.dirs.gitDir);
     assert.equal(work.conflicted, true);
     assert.equal(work.operation, marker);
-    await local.git(operation, '--abort');
+    if (operation === 'merge') {
+      assert.ok(result.merge);
+      const marked = await local.read('common.txt');
+      await local.write('common.txt', 'work on conflict resolution\n');
+      assert.deepEqual((await local.reads.workingState(local.dirs.gitDir)).status, work.status);
+      await assert.rejects(actions.abortMerge(result.merge), /confirm again/);
+      assert.equal(await local.read('common.txt'), 'work on conflict resolution\n');
+      const refreshed = await actions.pausedMerge(work.head, theirs);
+      assert.ok(!refreshed.patch.equals(result.merge.patch));
+      await local.write('common.txt', marked);
+      assert.match((await actions.abortMerge(result.merge)).message, /Merge aborted/);
+      assert.equal(await local.read('unrelated.txt'), 'working copy\n');
+      await local.git('restore', '--', 'unrelated.txt');
+    } else {
+      assert.equal(result.merge, undefined);
+      await local.git(operation, '--abort');
+    }
     assert.deepEqual(await local.reads.head(), { ref: branch('main'), oid: ours });
     assert.equal(await tip(local, 'topic'), theirs);
     assert.equal(await local.read('common.txt'), 'us\n');
   }
 });
 
-test('integration rejects dirty tracked work, and rebase refuses to replace an ignored file', async t => {
-  const { local, initial } = await topicPair(t);
+test('merge protects staged work and local edits that would be overwritten; rebase protects ignored files', async t => {
+  const { local } = await topicPair(t);
   await local.git('switch', 'topic');
   await local.write('ignored.txt', 'tracked on topic');
   await local.git('add', '-f', 'ignored.txt');
   await local.git('commit', '-m', 'track ignored path on topic');
+  await local.commit('change tracked path on topic', { 'common.txt': 'topic changes\n' });
   await local.git('switch', 'main');
-  await local.write('common.txt', 'unsaved changes on disk');
+  const ours = await local.commit('independent local commit', { 'ours.txt': 'ours\n' });
+  await local.write('common.txt', 'uncommitted changes on disk');
   const { actions } = local;
-  await assert.rejects(actions.prepareIntegration(branch('topic'), 'merge', false), /Commit or stash/);
-  await local.git('restore', 'common.txt');
+  const merge = async () => actions.integrate(await actions.prepareIntegration(branch('topic'), 'merge', false));
+  await assert.rejects(merge(), /local changes.*overwritten/s);
+  assert.equal(await local.read('common.txt'), 'uncommitted changes on disk');
+  await local.git('add', '--', 'common.txt');
+  await assert.rejects(merge(), /before creating a merge commit/);
+  assert.equal(await local.git('show', ':common.txt'), 'uncommitted changes on disk');
+  await local.git('restore', '--staged', '--worktree', '--', 'common.txt');
   await local.write('ignored.txt', 'preserve this file');
   await assert.rejects(actions.integrate(await actions.prepareIntegration(branch('topic'), 'rebase', false)), /may overwrite/);
-  assert.deepEqual(await local.reads.head(), { ref: branch('main'), oid: initial });
+  assert.deepEqual(await local.reads.head(), { ref: branch('main'), oid: ours });
   assert.equal(await local.read('ignored.txt'), 'preserve this file');
 });
 

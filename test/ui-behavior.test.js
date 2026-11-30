@@ -19,7 +19,7 @@ function loadWithMocks(filename, mocks) {
   return module.exports;
 }
 
-async function workbench(local, window) {
+async function workbench(local, window, { textDocuments = [], executed = [] } = {}) {
   const noop = () => {};
   const repo = { id: local.url, root: { fsPath: local.dir, scheme: 'file' }, name: path.basename(local.dir),
     snapshot: await local.reads.snapshot(local.dirs, false), actions: local.actions, reads: local.reads, repository: { inputBox: { value: '' } } };
@@ -32,8 +32,9 @@ async function workbench(local, window) {
   const vscode = {
     env: { language: 'en' }, InputBoxValidationSeverity: { Error: 3 }, ProgressLocation: { Notification: 15 },
     QuickPickItemKind: { Separator: -1 }, ThemeIcon: class { constructor(id) { this.id = id; } },
-    workspace: { isTrusted: true, textDocuments: [], registerTextDocumentContentProvider: noop },
-    commands: { executeCommand: (_command, key, value) => contextKeys.set(key, value), registerCommand: (key, action) => commands.set(key, action) },
+    workspace: { isTrusted: true, textDocuments, registerTextDocumentContentProvider: noop },
+    commands: { executeCommand: (command, key, value) => { if (command === 'setContext') contextKeys.set(key, value); else executed.push(command); },
+      registerCommand: (key, action) => commands.set(key, action) },
     window: {
       createTreeView: () => tree,
       registerWebviewViewProvider: noop, withProgress: (_options, task) => task(), ...window
@@ -445,23 +446,64 @@ test('normal local checkout, cached Merge and Update do not request confirmation
   const topic = await local.commit('topic tip', { 'topic.txt': 'topic' });
   await local.git('switch', 'main');
   const warnings = [];
+  const dirty = file => ({ isDirty: true, uri: { scheme: 'file', fsPath: path.join(local.dir, file) } });
+  const textDocuments = [dirty('common.txt')];
   const action = await workbench(local, {
     showWarningMessage: (...args) => { warnings.push(args); },
     showErrorMessage: value => assert.fail(value), showInformationMessage: () => {}
-  });
+  }, { textDocuments });
   await action('checkout', 'refs/heads/topic');
   assert.equal(await local.head(), topic);
   await action('checkout', 'refs/heads/main');
   const remote = await seed.commit('remote advance', { 'server.txt': 'server' });
   await seed.git('push', 'origin', 'main');
+  textDocuments.push(dirty('server.txt'));
+  await action('pull', 'refs/heads/main');
+  assert.equal(await local.head(), initial);
+  assert.match(warnings.pop()[0], /unsaved editors/);
+  textDocuments.pop();
   await action('pull', 'refs/heads/main');
   assert.equal(await local.head(), remote);
+  textDocuments.length = 0;
+  await local.write('common.txt', 'unrelated saved edit');
   await action('mergeIntoCurrent', 'refs/heads/topic');
+  assert.equal(await local.read('common.txt'), 'unrelated saved edit');
+  assert.equal(await local.git('show', 'HEAD:common.txt'), 'root\n');
   assert.equal(await local.read('topic.txt'), 'topic');
   assert.equal(await local.read('server.txt'), 'server');
   assert.equal(await local.reads.resolveCommit('HEAD^2'), topic);
   assert.equal(await local.reads.resolveCommit('refs/heads/topic^'), initial);
   assert.deepEqual(warnings, []);
+});
+
+test('merge conflict dialog opens Source Control or aborts only on explicit choice', async t => {
+  const f = await fixture(t);
+  const local = await f.repo('local');
+  await local.commit('base', { 'both.txt': 'base\n' });
+  await local.git('switch', '-c', 'topic');
+  await local.commit('theirs', { 'both.txt': 'theirs\n' });
+  await local.git('switch', 'main');
+  const original = await local.commit('ours', { 'both.txt': 'ours\n' });
+  const executed = [];
+  let choice = 'Resolve Conflicts';
+  const action = await workbench(local, {
+    showWarningMessage: (title, options, ...buttons) => {
+      assert.equal(title, 'The merge has conflicts.');
+      assert.equal(options.modal, true);
+      assert.deepEqual(buttons, ['Resolve Conflicts', 'Abort Merge']);
+      return choice;
+    }, showErrorMessage: value => assert.fail(value), showInformationMessage: () => {}
+  }, { executed });
+  const merge = () => action('mergeIntoCurrent', 'refs/heads/topic');
+  await merge();
+  assert.deepEqual(executed, ['workbench.view.scm']);
+  assert.equal((await local.reads.workingState(local.dirs.gitDir)).operation, 'MERGE_HEAD');
+  await local.git('merge', '--abort');
+  choice = 'Abort Merge';
+  await merge();
+  assert.equal(await local.head(), original);
+  assert.equal(await local.read('both.txt'), 'ours\n');
+  assert.equal((await local.reads.workingState(local.dirs.gitDir)).operation, undefined);
 });
 
 test('Undo confirms once and fills only an empty SCM draft; selecting a Reset mode is the only confirmation', async t => {
@@ -623,7 +665,7 @@ test('Branches keeps the native tree and exposes the expected menu for each bran
     return exactly === kind || alternatives?.split('|').includes(kind);
   }).sort((a, b) => a.group.localeCompare(b.group)).map(item => item.command.slice('git-branch.'.length));
   assert.deepEqual(menuFor('current'), ['openHistory', 'createFrom', 'compareWith', 'newWorktree', 'pull', 'push', 'copyBranchName', 'renameBranch']);
-  assert.deepEqual(menuFor('local'), ['openHistory', 'checkout', 'createFrom', 'checkoutUpdate', 'compareWith',
+  assert.deepEqual(menuFor('local'), ['openHistory', 'checkout', 'checkoutUpdate', 'createFrom', 'compareWith',
     'mergeIntoCurrent', 'rebaseCurrent', 'newWorktree', 'pull', 'push', 'copyBranchName', 'renameBranch', 'deleteBranch']);
   assert.deepEqual(menuFor('remote'), ['openHistory', 'checkoutRemote', 'createFrom', 'compareWith',
     'mergeIntoCurrent', 'rebaseCurrent', 'newWorktree', 'pullMerge', 'pullRebase', 'copyBranchName', 'deleteBranch']);
@@ -633,6 +675,9 @@ test('Branches keeps the native tree and exposes the expected menu for each bran
   const catalog = require('../package.nls.json');
   const label = command => catalog[contributes.commands.find(item => item.command === `git-branch.${command}`).title.slice(1, -1)];
   assert.equal(label('compareWith'), 'Compare with…');
+  assert.equal(label('createFrom'), 'Create...');
+  assert.equal(label('showDiff'), 'View Diff');
+  assert.equal(menu.filter(item => item.group.startsWith('3_create@')).length, 1);
   assert.equal(label('checkout'), 'Checkout');
   assert.equal(label('checkoutRemote'), 'Checkout');
   assert.equal(label('pull'), 'Update');

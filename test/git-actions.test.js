@@ -254,20 +254,27 @@ test('update reports divergence without touching dirty work and rechecks after a
   await noReceipts(local);
 });
 
-test('update fast-forwards around non-overlapping unstaged, untracked and ignored files without stashing', async t => {
+test('update fast-forwards around non-overlapping staged, unstaged, untracked and ignored files without stashing', async t => {
   const f = await fixture(t);
   const { local, seed } = await f.remotePair();
   const next = await seed.commit('remote advance', { 'remote.txt': 'remote' });
   await seed.git('push', 'origin', 'main');
+  await local.write('common.txt', 'staged');
+  await local.git('add', '--', 'common.txt');
   await local.write('common.txt', 'unstaged');
+  await local.write('intent.txt', 'intent to add');
+  await local.git('add', '-N', '--', 'intent.txt');
   await local.write('untracked.txt', 'untracked');
   await local.write('ignored.txt', 'ignored');
   const before = await local.git('status', '--porcelain=v2');
-  assert.equal((await local.actions.pull(await local.actions.preparePull())).warning, undefined);
+  assert.equal((await local.actions.pull(await local.actions.preparePull(), undefined,
+    () => assert.fail('non-overlapping staged edits must not prompt'))).warning, undefined);
   assert.equal(await local.head(), next);
   assert.equal(await local.git('status', '--porcelain=v2'), before);
   assert.equal(await local.git('stash', 'list'), '');
+  assert.equal(await local.git('show', ':common.txt'), 'staged');
   assert.equal(await local.read('common.txt'), 'unstaged');
+  assert.equal(await local.read('intent.txt'), 'intent to add');
   assert.equal(await local.read('untracked.txt'), 'untracked');
   assert.equal(await local.read('ignored.txt'), 'ignored');
   assert.match((await local.actions.pull(await local.actions.preparePull())).message, /already up to date/);
@@ -314,10 +321,11 @@ test('update leaves an unrelated submodule checkout and its dirty files in place
   await noReceipts(local);
 });
 
-test('update does not stash when a changed submodule overlaps upstream or has a staged pointer', async t => {
+test('update does not stash when a changed submodule overlaps upstream or is staged alongside overlapping work', async t => {
   const { local, seed, before, pinned, checkedOut } = await submoduleUpdateFixture(t);
-  const unrelated = await seed.commit('unrelated update', { 'upstream.txt': 'upstream\n' });
+  const overlappingFile = await seed.commit('update ordinary tracked file', { 'common.txt': 'remote edit\n' });
   await seed.git('push', 'origin', 'main');
+  await local.write('common.txt', 'local edit\n');
   await local.git('add', '--', 'deps/library');
   const blockedUpdate = async (target, indexPointer) => {
     const oldStatus = await local.git('status', '--porcelain=v2', '--ignore-submodules=none');
@@ -333,9 +341,10 @@ test('update does not stash when a changed submodule overlaps upstream or has a 
     assert.equal(await local.git('stash', 'list'), '');
     await noReceipts(local);
   };
-  await blockedUpdate(unrelated, checkedOut);
+  await blockedUpdate(overlappingFile, checkedOut);
 
   await local.git('restore', '--staged', '--', 'deps/library');
+  await local.git('restore', '--', 'common.txt');
   await seed.git('-C', 'deps/library', 'switch', '--detach', checkedOut);
   const overlapping = await seed.commit('update the recorded submodule pointer');
   await seed.git('push', 'origin', 'main');
@@ -345,14 +354,18 @@ test('update does not stash when a changed submodule overlaps upstream or has a 
 test('update restores both staged and unstaged bytes by stash OID, not by shared stash position', async t => {
   const f = await fixture(t);
   const { local, seed } = await f.remotePair();
-  await local.write('common.txt', 'old saved edit\n');
+  const common = (first, last) => [first, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', last, ''].join('\n');
+  await seed.commit('prepare separated edits', { 'common.txt': common('root', 'last') });
+  await seed.git('push', 'origin', 'main');
+  await local.git('pull', '--ff-only');
+  await local.write('common.txt', common('old saved edit', 'last'));
   await local.git('stash', 'push', '-m', 'already there');
   const existing = await local.reads.resolveCommit('refs/stash');
-  const next = await seed.commit('remote advance', { 'remote.txt': 'remote' });
+  const next = await seed.commit('remote advance', { 'common.txt': common('root', 'changed last') });
   await seed.git('push', 'origin', 'main');
-  await local.write('common.txt', 'staged edit\n');
+  await local.write('common.txt', common('staged edit', 'last'));
   await local.git('add', 'common.txt');
-  await local.write('common.txt', 'then edited again\n');
+  await local.write('common.txt', common('then edited again', 'last'));
   await local.write('copy.txt', 'untracked text');
   await local.write('ignored.txt', 'ignored text');
   const plan = await local.actions.preparePull();
@@ -371,8 +384,8 @@ test('update restores both staged and unstaged bytes by stash OID, not by shared
   assert.match(result.message, /Restored local edits and their staged state/);
   assert.match(result.message, /Recovery copy kept/);
   assert.equal(await local.head(), next);
-  assert.equal(await local.git('show', ':common.txt'), 'staged edit\n');
-  assert.equal(await local.read('common.txt'), 'then edited again\n');
+  assert.equal(await local.git('show', ':common.txt'), common('staged edit', 'changed last'));
+  assert.equal(await local.read('common.txt'), common('then edited again', 'changed last'));
   assert.equal(await local.read('copy.txt'), 'untracked text');
   assert.equal(await local.read('ignored.txt'), 'ignored text');
   assert.equal(await local.reads.resolveCommit('refs/stash'), existing);
@@ -403,7 +416,7 @@ test('update reports a successful fast-forward separately from a restore conflic
 test('when an untracked file blocks the fast-forward, update preserves it and reapplies saved staged work', async t => {
   const f = await fixture(t);
   const { local, seed, initial } = await f.remotePair();
-  const next = await seed.commit('add path', { 'overlap.txt': 'remote added this\n' });
+  const next = await seed.commit('add path and edit tracked file', { 'overlap.txt': 'remote added this\n', 'common.txt': 'remote edit\n' });
   await seed.git('push', 'origin', 'main');
   await local.write('overlap.txt', 'untracked local file\n');
   await local.write('common.txt', 'staged local edit\n');
@@ -422,7 +435,7 @@ test('when an untracked file blocks the fast-forward, update preserves it and re
 test('update does not stash an untracked or ignored replacement at the path of a staged deletion', async t => {
   const f = await fixture(t);
   const { local, seed, initial } = await f.remotePair();
-  const next = await seed.commit('safe upstream path', { 'remote.txt': 'remote' });
+  const next = await seed.commit('update path with local replacement', { 'common.txt': 'remote' });
   await seed.git('push', 'origin', 'main');
   await local.git('rm', '--cached', '--', 'common.txt');
   await local.write('common.txt', 'local replacement');

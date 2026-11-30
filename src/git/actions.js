@@ -285,7 +285,8 @@ class GitActions {
   async checkout(plan, checkEditors) {
     await this.verifyTip(plan.tip);
     await this.verifyWork(plan.work);
-    checkEditors?.();
+    const affected = plan.work.head.oid ? await this.reads.changedPaths(plan.work.head.oid, plan.tip.oid) : undefined;
+    checkEditors?.(affected);
     if (!plan.upstream) {
       await this.switchBranch(plan.name, plan.tip.oid);
       return { message: t('git.checkedOut', { name: plan.name }) };
@@ -299,7 +300,7 @@ class GitActions {
       await this.settingUpstream(plan.name, plan.upstream.tracking);
       trackingSet = true;
       await this.verifyWork(plan.work);
-      checkEditors?.();
+      checkEditors?.(affected);
       await this.switchBranch(plan.name, plan.tip.oid);
       return { message: t('git.checkedOutTracking', { name: plan.name, remote: plan.tip.name }) };
     } catch (error) {
@@ -418,7 +419,7 @@ class GitActions {
   async verifyPull(plan, checkEditors) {
     await this.verifyUpdateSource(plan);
     await this.verifyWork(plan.work);
-    checkEditors?.();
+    checkEditors?.([]); // Verify the active repository; the fetched paths are not known yet.
   }
 
   async prepareCheckoutUpdate(ref) {
@@ -455,30 +456,32 @@ class GitActions {
     const overlapsUntracked = async state => pathsOverlap(work.trackedPaths,
       [...state.untrackedPaths, ...await this.reads.ignoredPaths()], ignoreCase);
     try {
-      if (work.intentToAdd) throw new BranchError(t('git.updateIntentToAdd'));
       if (work.trackedPaths.length) ignoreCase ||= (await this.configValues('core.ignorecase', { bool: true })).at(-1) === 'true';
-      const needsStash = work.staged || (work.trackedPaths.length > 0
-        && pathsOverlap(work.trackedPaths, await this.reads.changedPaths(tip.oid, oid), ignoreCase));
-      // Gitlinks are tracked paths, so overlap (including a type change) and
-      // staged gitlinks still stop here. A non-recursive merge can leave
-      // unrelated submodule checkouts in place without putting them in a stash.
-      if (work.changedGitlink && needsStash) throw new BranchError(t('git.updateSubmoduleChanged'));
+      const affected = await this.reads.changedPaths(tip.oid, oid);
+      // Git's two-tree fast-forward can carry unrelated index entries as well
+      // as unstaged edits. Only overlapping paths require our Stash workflow.
+      const needsStash = pathsOverlap(work.trackedPaths, affected, ignoreCase);
+      const editorPaths = needsStash ? [...affected, ...work.trackedPaths] : affected;
+      if (needsStash && work.intentToAdd) throw new BranchError(t('git.updateIntentToAdd'));
+      // Never pass a changed submodule to the repository-wide Stash.
+      if (needsStash && work.changedGitlink) throw new BranchError(t('git.updateSubmoduleChanged'));
       // After a staged deletion the same path can contain a new untracked or ignored file.
       // Git's stash can record that replacement and then fail to clean the worktree.
       if (needsStash && await overlapsUntracked(work)) throw new BranchError(t('git.updateSaveBlocked'));
       await this.verifyWork(work);
-      checkEditors?.();
+      checkEditors?.(editorPaths);
       if (needsStash) {
         if (!await confirmStash?.()) return { warning: true, message: t('git.updateStashCancelled') };
         // The modal can stay open while another Git process changes the checkout.
         await this.verifyPull(plan, checkEditors);
         if (await overlapsUntracked(work)) throw new BranchError(t('git.updateSaveBlocked'));
+        checkEditors?.(editorPaths);
         stash = new UpdateStash(this.client, this.reads, tip.oid);
         await stash.save();
         saved = true;
         const state = await this.working();
         if (!sameHead(work.head, state.head) || state.trackedPaths.length) throw changed('git.changedWork');
-        checkEditors?.();
+        checkEditors?.(affected);
       }
       await this.fastForward(oid);
       if (!sameHead(await this.reads.head(), target)) throw new BranchError(t('git.fastForwardStateUnexpected'));
@@ -494,7 +497,7 @@ class GitActions {
       if ((!sameHead(after.head, target) && !sameHead(after.head, work.head)) || after.trackedPaths.length) throw changed('git.changedWork');
       if (await overlapsUntracked(after)) throw new BranchError(t('git.updateRestoreBlocked'));
       await this.verifyWork(after);
-      checkEditors?.();
+      checkEditors?.(work.trackedPaths);
       await stash.apply();
       result.message += `\n${t('git.updateRestored')}`;
     } catch (error) {
@@ -525,7 +528,7 @@ class GitActions {
       catch {
         const detail = t('git.receiptCleanupFailed');
         if (failure) failure.message += `\n${detail}`;
-        else result = { warning: true, message: `${result.message}\n${detail}` };
+        else result = { ...result, warning: true, message: `${result.message}\n${detail}` };
       }
     }
     if (failure) throw failure;
@@ -573,14 +576,9 @@ class GitActions {
     if (ref === work.head.ref) throw new BranchError(t('git.integrationSameBranch'));
     const current = await this.named(work.head.ref);
     if (!sameHead(work.head, current)) throw changed('git.changedCurrentBranch');
-    this.assertIntegrationClean(work);
     const { tip, upstream } = fetch ? await this.remoteBranch(ref) : { tip: await this.named(ref) };
     if (tip.kind !== 'local' && tip.kind !== 'remote') throw new BranchError(t('git.explicitBranch'));
     return { current, tip, work, mode, upstream, url: fetch ? await this.remoteEndpoint(upstream.remote) : undefined };
-  }
-
-  assertIntegrationClean(work) {
-    if (work.trackedPaths.length) throw new BranchError(t('git.integrationCleanWork'));
   }
 
   async verifyIntegration(plan, checkEditors, fetched = false) {
@@ -589,9 +587,28 @@ class GitActions {
       if (!sameUpstream(plan.upstream, await this.mappingFor(plan.tip.ref))) throw changed('git.changedRemoteMapping');
       if (await this.remoteEndpoint(plan.upstream.remote) !== plan.url) throw changed('git.changedRemoteUrl');
     }
-    const work = await this.verifyWork(plan.work);
-    this.assertIntegrationClean(work);
+    await this.verifyWork(plan.work);
+    checkEditors?.([]);
+  }
+
+  async pausedMerge(head, source) {
+    const state = await this.reads.workingState(this.dirs.gitDir);
+    if (state.operation !== 'MERGE_HEAD' || !state.conflicted || !sameHead(state.head, head)) throw changed('git.changedWork');
+    const mergeHead = await fs.readFile(path.join(this.dirs.gitDir, 'MERGE_HEAD'), 'utf8');
+    if (mergeHead.trim() !== source) throw changed('git.changedWork');
+    // Status records index OIDs but not the current contents of conflict files.
+    const patch = await this.client.buffer(['diff', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv',
+      '--no-renames', '--no-relative', '--ignore-submodules=none', head.oid, '--']);
+    return { head, source, status: state.status, patch };
+  }
+
+  async abortMerge(merge, checkEditors) {
+    const current = await this.pausedMerge(merge.head, merge.source);
+    if (!current.status.equals(merge.status) || !current.patch.equals(merge.patch)) throw changed('git.changedWork');
     checkEditors?.();
+    await this.client.text(['-c', 'submodule.recurse=false', 'merge', '--abort'], { ...WRITE, offline: true });
+    if (!sameHead((await this.working()).head, merge.head)) throw changed('git.changedCurrentBranch');
+    return { message: t('git.mergeAborted') };
   }
 
   async protectRebasePaths(plan, oid) {
@@ -610,14 +627,21 @@ class GitActions {
       if (plan.upstream) await this.verifyIntegration(plan, checkEditors, true);
       if (await this.reads.isAncestor(oid, plan.current.oid)) return { message: t('git.integrationUpToDate', { name: plan.current.name }) };
       const rebase = plan.mode === 'rebase';
-      const fastForward = rebase && await this.reads.isAncestor(plan.current.oid, oid);
+      const fastForward = await this.reads.isAncestor(plan.current.oid, oid);
       if (!fastForward && !(await this.reads.commonAncestor(plan.current.oid, oid))) throw new BranchError(t('git.integrationUnrelated'));
-      if (rebase) await this.protectRebasePaths(plan, oid);
+      // A real rebase needs a clean index and worktree. A merge commit must
+      // never pick up staged changes unrelated to either branch.
+      if (!fastForward && rebase && plan.work.trackedPaths.length) throw new BranchError(t('git.integrationCleanWork'));
+      if (!fastForward && !rebase && plan.work.staged) throw new BranchError(t('git.mergeStagedWork'));
+      const affected = fastForward ? await this.reads.changedPaths(plan.current.oid, oid) : undefined;
       if (rebase && !fastForward) {
+        checkEditors?.();
+        await this.protectRebasePaths(plan, oid);
         if (!await confirmRewrite?.(oid)) return { warning: true, message: t(plan.upstream ? 'git.rebaseFetchedCancelled' : 'git.rebaseCancelled') };
         await this.protectRebasePaths(plan, oid);
       }
       await this.verifyIntegration(plan, checkEditors, Boolean(plan.upstream));
+      checkEditors?.(affected);
       const args = rebase ? ['-c', 'merge.directoryRenames=false', '-c', 'rebase.updateRefs=false', 'rebase', '--merge',
         '--no-autostash', '--no-autosquash', '--no-rebase-merges', '--no-fork-point', '--', oid]
         : ['merge', '--ff', '--no-squash', '--commit', '--no-autostash', '--no-overwrite-ignore', '--no-edit', '--', oid];
@@ -628,7 +652,12 @@ class GitActions {
       } catch (error) {
         const state = await this.reads.workingState(this.dirs.gitDir);
         if (state.conflicted || state.operation) {
-          return { warning: true, message: t(rebase ? 'git.rebasePaused' : 'git.mergePaused', { detail: errorText(error) }) };
+          let merge;
+          if (!rebase && state.conflicted && state.operation === 'MERGE_HEAD') {
+            // If the state cannot be captured, leave manual resolution/abort available.
+            merge = await this.pausedMerge(plan.work.head, oid).catch(() => undefined);
+          }
+          return { warning: true, merge, message: t(rebase ? 'git.rebasePaused' : 'git.mergePaused', { detail: errorText(error) }) };
         }
         throw error;
       }
