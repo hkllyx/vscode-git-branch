@@ -52,7 +52,7 @@ async function workbench(local, window, { textDocuments = [], executed = [] } = 
       worktreeCommand(kind, { guard = noop } = {}) { return this.ui.localChanges(kind, repo, repo.snapshot.head, guard); }
       askCommitMessage(...args) { return window.askCommitMessage(...args); }
     } },
-    './panel/historyDocuments': { HistoryDocuments: class {} }
+    './panel/historyDocuments': { HistoryDocuments: class {} }, './views/editorActions': { EditorActions: class {} }
   });
   activate({ subscriptions: [] });
   const action = (id, arg) => commands.get(`git-branch.${id}`)(typeof arg === 'string' ? { repoId: repo.id, ref: arg } : arg);

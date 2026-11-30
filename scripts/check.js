@@ -30,9 +30,13 @@ for (const message of requiredMessages) {
   assert.deepEqual(placeholders(english[key]), [], `Manifest message cannot take arguments: ${key}`);
 }
 const contributedCommands = new Set(contributes.commands.map(item => item.command));
+const contributedSubmenus = new Set(contributes.submenus.map(item => item.id));
 const host = read('src/extension.js');
 for (const menu of Object.values(contributes.menus)) {
-  for (const item of menu) assert.ok(contributedCommands.has(item.command), item.command);
+  for (const item of menu) {
+    if (item.submenu) assert.ok(contributedSubmenus.has(item.submenu) && contributes.menus[item.submenu]?.length, item.submenu);
+    else assert.ok(contributedCommands.has(item.command), item.command);
+  }
 }
 for (const command of contributedCommands) {
   const action = command.replace(/^git-branch\./, '');

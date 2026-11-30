@@ -62,8 +62,14 @@
       { "command": "git-branch.showDiff", "title": "%command.showDiff%", "category": "Git Branch", "enablement": "gbCanShowDiff" },
       { "command": "git-branch.editSource", "title": "%command.editSource%", "category": "Git Branch", "enablement": "gbCanEditSource" },
       { "command": "git-branch.openRepositoryVersion", "title": "%command.openRepositoryVersion%", "category": "Git Branch", "enablement": "gbCanOpenVersion" },
-      { "command": "git-branch.applyFiles", "title": "%command.applyFiles%", "category": "Git Branch", "enablement": "gbCanApplyFiles" }
+      { "command": "git-branch.applyFiles", "title": "%command.applyFiles%", "category": "Git Branch", "enablement": "gbCanApplyFiles" },
+      { "command": "git-branch.annotateFile", "title": "%command.annotateFile%", "category": "Git Branch" },
+      { "command": "git-branch.compareFileRevision", "title": "%command.compareFileRevision%", "category": "Git Branch" },
+      { "command": "git-branch.compareFileRef", "title": "%command.compareFileRef%", "category": "Git Branch" },
+      { "command": "git-branch.showFileHistory", "title": "%command.showFileHistory%", "category": "Git Branch" },
+      { "command": "git-branch.showSelectionHistory", "title": "%command.showSelectionHistory%", "category": "Git Branch" }
     ],
+    "submenus": [{ "id": "git-branch.editor", "label": "Git Branch" }],
     "viewsContainers": {
       "panel": [{ "id": "git-branch-history", "title": "%view.history%", "icon": "$(history)" }]
     },
@@ -72,6 +78,16 @@
       "git-branch-history": [{ "id": "git-branch.log", "name": "%view.history%", "type": "webview" }]
     },
     "menus": {
+      "editor/context": [
+        { "submenu": "git-branch.editor", "when": "isWorkspaceTrusted && !isInDiffEditor && (resourceScheme == file || resourceScheme == vscode-remote)", "group": "5_git" }
+      ],
+      "git-branch.editor": [
+        { "command": "git-branch.annotateFile", "group": "1_blame@1" },
+        { "command": "git-branch.compareFileRevision", "group": "2_compare@1" },
+        { "command": "git-branch.compareFileRef", "group": "2_compare@2" },
+        { "command": "git-branch.showFileHistory", "group": "3_history@1" },
+        { "command": "git-branch.showSelectionHistory", "when": "editorHasSelection", "group": "3_history@2" }
+      ],
       "view/title": [
         { "command": "git-branch.selectRepository", "when": "view == git-branch.branches && git-branch.hasMultipleRepositories", "group": "navigation@1" },
         { "command": "git-branch.refresh", "when": "view == git-branch.branches", "group": "navigation@2" },

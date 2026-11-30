@@ -30,10 +30,18 @@ class HistoryDocuments {
       read(change.old, change.worktreeBefore), read(change.new, change.workingTree && !change.worktreeBefore)
     ]);
     if (!isCurrent()) return;
-    const left = this.add(change.old, change.path, before);
-    const right = this.add(change.new, change.path, after);
-    const pathLabel = change.old?.path && change.old.path !== change.path ? `${change.old.path} → ${change.path}` : change.path;
-    await vscode.commands.executeCommand('vscode.diff', left, right, `${pathLabel} · ${change.caption}`, { preview: true });
+    await this.openTextDiff(change.path, change.caption, { side: change.old, text: before }, { side: change.new, text: after });
+  }
+
+  async openTextDiff(file, caption, before, after) {
+    const left = this.add(before.side, file, before.text);
+    const right = this.add(after.side, file, after.text);
+    const pathLabel = before.side?.path && before.side.path !== file ? `${before.side.path} → ${file}` : file;
+    await vscode.commands.executeCommand('vscode.diff', left, right, `${pathLabel} · ${caption}`, { preview: true });
+  }
+
+  async openPatch(file, oid, patch) {
+    await vscode.window.showTextDocument(this.add(undefined, `${file}.${oid}.diff`, patch), { preview: true });
   }
 
   async openSource(repo, change, guard) {

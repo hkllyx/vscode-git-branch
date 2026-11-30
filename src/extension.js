@@ -6,6 +6,7 @@ const { configureLocale, t } = require('./i18n');
 const { RepoRegistry } = require('./model/repoModel');
 const { BranchesProvider } = require('./views/branchesProvider');
 const { BranchActivation } = require('./views/branchActivation');
+const { EditorActions } = require('./views/editorActions');
 const { refSections, sectionRefs, refAppearance } = require('./views/refPresentation');
 const { GraphController } = require('./panel/graphController');
 const { HistoryDocuments, SCHEME } = require('./panel/historyDocuments');
@@ -24,6 +25,7 @@ function activate(context) {
   const branchActivation = new BranchActivation();
   const documents = new HistoryDocuments();
   const ui = new WorkbenchActions(registry);
+  const editorActions = new EditorActions(registry, documents, (...args) => ui.pickRef(...args));
   const history = new GraphController(context, registry, documents, ui);
   ui.history = history;
   let activeRepo = registry.active;
@@ -36,7 +38,7 @@ function activate(context) {
       void vscode.commands.executeCommand('setContext', 'git-branch.hasMultipleRepositories', multiple);
     }
   };
-  context.subscriptions.push(registry, branches, tree, history, documents,
+  context.subscriptions.push(registry, branches, tree, history, documents, editorActions,
     vscode.workspace.registerTextDocumentContentProvider(SCHEME, documents),
     vscode.window.registerWebviewViewProvider('git-branch.log', history, { webviewOptions: { retainContextWhenHidden: true } }),
     tree.onDidChangeSelection(({ selection }) => branchActivation.selectionChanged(selection[0])),
@@ -98,8 +100,13 @@ function activate(context) {
   register('editSource', context => history.fileCommand('editSource', context));
   register('openRepositoryVersion', context => history.fileCommand('openRepositoryVersion', context));
   register('applyFiles', context => history.fileCommand('applyFiles', context));
-  if (vscode.workspace.isTrusted) void registry.connect();
-  else registry.unavailable(t('repo.untrusted'));
+  const connection = vscode.workspace.isTrusted ? registry.connect() : Promise.resolve(registry.unavailable(t('repo.untrusted')));
+  const inEditor = action => async uri => { await connection; return action(uri); };
+  register('annotateFile', inEditor(uri => editorActions.toggleBlame(uri)));
+  register('compareFileRevision', inEditor(uri => editorActions.compare(uri, false)));
+  register('compareFileRef', inEditor(uri => editorActions.compare(uri, true)));
+  register('showFileHistory', inEditor(uri => editorActions.showHistory(uri, false)));
+  register('showSelectionHistory', inEditor(uri => editorActions.showHistory(uri, true)));
 }
 
 class WorkbenchActions {
@@ -149,10 +156,10 @@ class WorkbenchActions {
     await vscode.commands.executeCommand('setContext', 'git-branch.tagsVisible', this.registry.showTags);
   }
 
-  async pickRef(repo, title, { localOnly = false, exclude, range, current, side, signal } = {}) {
+  async pickRef(repo, title, { localOnly = false, exclude, range, current, side, signal,
+    snapshot = repo.snapshot, tags = Boolean(range && this.registry.showTags), guard = () => this.assertActive(repo) } = {}) {
     if (signal?.aborted) return;
-    this.assertActive(repo);
-    const snapshot = repo.snapshot;
+    guard();
     const { head } = snapshot;
     const items = [];
     const badge = endpoint => t(endpoint === 'left' ? 'history.baseBadge' : 'history.targetBadge');
@@ -166,7 +173,7 @@ class WorkbenchActions {
       items.push({ ref: WORKTREE, label: t('history.workingTree'), description: description(WORKTREE), iconPath: new vscode.ThemeIcon('folder') });
       if (current === 'HEAD' || exclude === 'HEAD') items.push({ ref: 'HEAD', label: 'HEAD', description: description('HEAD') });
     }
-    for (const { kind, label } of refSections({ remotes: !localOnly, tags: Boolean(range && this.registry.showTags) })) {
+    for (const { kind, label } of refSections({ remotes: !localOnly, tags })) {
       const refs = sectionRefs(snapshot, kind).filter(item => item.oid && (side || item.ref !== exclude));
       if (!refs.length) continue;
       items.push({ label, kind: vscode.QuickPickItemKind.Separator });
@@ -202,7 +209,7 @@ class WorkbenchActions {
       picker.dispose();
     });
     if (signal?.aborted) return;
-    if (ref) this.assertActive(repo);
+    if (ref) guard();
     return ref;
   }
 
