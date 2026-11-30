@@ -63,7 +63,6 @@
       { "command": "git-branch.editSource", "title": "%command.editSource%", "category": "Git Branch", "enablement": "gbCanEditSource" },
       { "command": "git-branch.openRepositoryVersion", "title": "%command.openRepositoryVersion%", "category": "Git Branch", "enablement": "gbCanOpenVersion" },
       { "command": "git-branch.applyFiles", "title": "%command.applyFiles%", "category": "Git Branch", "enablement": "gbCanApplyFiles" },
-      { "command": "git-branch.annotateFile", "title": "%command.annotateFile%", "category": "Git Branch" },
       { "command": "git-branch.compareFileRevision", "title": "%command.compareFileRevision%", "category": "Git Branch" },
       { "command": "git-branch.compareFileRef", "title": "%command.compareFileRef%", "category": "Git Branch" },
       { "command": "git-branch.showFileHistory", "title": "%command.showFileHistory%", "category": "Git Branch" },
@@ -82,7 +81,6 @@
         { "submenu": "git-branch.editor", "when": "isWorkspaceTrusted && !isInDiffEditor && (resourceScheme == file || resourceScheme == vscode-remote)", "group": "5_git" }
       ],
       "git-branch.editor": [
-        { "command": "git-branch.annotateFile", "group": "1_blame@1" },
         { "command": "git-branch.compareFileRevision", "group": "2_compare@1" },
         { "command": "git-branch.compareFileRef", "group": "2_compare@2" },
         { "command": "git-branch.showFileHistory", "group": "3_history@1" },

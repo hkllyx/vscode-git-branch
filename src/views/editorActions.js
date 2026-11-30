@@ -11,7 +11,6 @@ const { BranchError, shortOid } = require('../util/format');
 const PAGE = 120;
 const MAX_HISTORY = 960;
 const MAX_TEXT = 1024 * 1024;
-const MAX_BLAME_LINES = 10000;
 const workingSide = file => ({ path: file });
 const normalized = text => text.replaceAll('\r\n', '\n');
 const noEditor = () => new BranchError(t('editor.noFile'));
@@ -41,8 +40,6 @@ class EditorActions {
     this.registry = registry;
     this.documents = documents;
     this.pickRef = pickRef;
-    this.annotations = new Map();
-    this.pending = new Map();
   }
 
   target(uri) {
@@ -151,79 +148,6 @@ class EditorActions {
       guard();
       if (!choice || choice.row) return choice?.row;
     }
-  }
-
-  watchAnnotations() {
-    this.listeners ??= [
-      vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
-        if (contentChanges.length) this.clearAnnotations(editor => editor.document === document);
-      }),
-      vscode.window.onDidChangeVisibleTextEditors(editors => this.clearAnnotations(editor => !editors.includes(editor))),
-      this.registry.onChange(() => this.clearAnnotations((editor, repo) => this.registry.repositories.get(repo.id) !== repo))
-    ];
-  }
-
-  clearAnnotations(match) {
-    for (const [editor, { repo, controller }] of this.pending) {
-      if (!match(editor, repo)) continue;
-      this.pending.delete(editor);
-      controller.abort();
-    }
-    for (const [editor, item] of this.annotations) {
-      if (!match(editor, item.repo)) continue;
-      this.annotations.delete(editor);
-      item.decoration.dispose();
-    }
-  }
-
-  async toggleBlame(uri) {
-    const target = this.target(uri);
-    const { editor, doc, repo, file, guard, git } = target;
-    if (this.annotations.has(editor) || this.pending.has(editor)) {
-      this.clearAnnotations(candidate => candidate === editor);
-      return;
-    }
-    this.watchAnnotations();
-    const controller = new AbortController();
-    const { signal } = controller;
-    this.pending.set(editor, { controller, repo });
-    try {
-      const version = doc.version;
-      if (doc.lineCount > MAX_BLAME_LINES) throw new BranchError(t('editor.blameTooManyLines'));
-      const text = normalized(this.editorText(doc));
-      const head = await this.currentHead(target);
-      const side = await git.fileAt(head.oid, file, signal);
-      if (!side) throw new BranchError(t('editor.noFileAtHead'));
-      const clean = text === normalized(await repo.reads.blob(side, signal));
-      const rows = await git.blame(clean ? head.oid : undefined, file, text, signal);
-      if (signal.aborted || doc.version !== version || (await repo.reads.head({ signal })).oid !== head.oid) return;
-      guard();
-      if (!rows.length) { void vscode.window.showInformationMessage(t('editor.noHistory')); return; }
-      const decoration = vscode.window.createTextEditorDecorationType({
-        rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
-        before: { color: new vscode.ThemeColor('descriptionForeground'), width: '22ch', margin: '0 1ch 0 0' }
-      });
-      const options = rows.map(({ oid, author, subject, date }, i) => {
-        const uncommitted = /^0+$/.test(oid);
-        const who = uncommitted ? t('editor.uncommitted') : (author || shortOid(oid));
-        const label = [...who].slice(0, 20).join('').replace(/[\p{Cc}\p{Cf}]/gu, ' ');
-        const hoverMessage = new vscode.MarkdownString().appendText(uncommitted ? who :
-          `${subject}\n\n${who}  ·  ${shortOid(oid)}  ·  ${formatCommitTime(date).precise}`);
-        const range = doc.lineAt(i).range;
-        return { range, hoverMessage, renderOptions: { before: { contentText: i > 0 && rows[i - 1].oid === oid ? ' ' : label } } };
-      });
-      this.annotations.set(editor, { repo, decoration });
-      editor.setDecorations(decoration, options);
-    } catch (error) {
-      if (!signal.aborted) throw error;
-    } finally {
-      if (this.pending.get(editor)?.controller === controller) this.pending.delete(editor);
-    }
-  }
-
-  dispose() {
-    this.clearAnnotations(() => true);
-    for (const listener of this.listeners ?? []) listener.dispose();
   }
 }
 

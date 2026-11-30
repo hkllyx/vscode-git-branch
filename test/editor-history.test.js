@@ -53,23 +53,7 @@ test('line history omits unrelated edits and produces only Git’s selected rang
   assert.deepEqual((await git.lineLog(renamed, 'renamed file.txt', { start: 3, end: 3 }, 5)).map(row => row.oid), [change, root]);
 });
 
-test('blame attributes each original line and identifies local-only lines without touching the worktree', async t => {
-  const repo = await (await fixture(t)).repo('blame');
-  const git = new EditorHistory(repo);
-  const file = '-blame [x].txt';
-  const root = await repo.commit('old lines', { [file]: 'first\nsecond\nthird\n' });
-  const head = await repo.commit('updated line', { [file]: 'first\nnew second\nthird\n' });
-  const rows = await git.blame(head, file, await repo.read(file));
-  assert.deepEqual(rows.map(row => row.oid), [root, head, root]);
-  assert.equal(rows[1].subject, 'updated line');
-  assert.equal(rows[1].author, 'Git Branch Test');
-  const changed = await git.blame(undefined, file, 'first\nunsaved\nnew second\nthird');
-  assert.deepEqual(changed.map(row => row.oid), [root, '0'.repeat(40), head, '0'.repeat(40)]);
-  assert.equal(await repo.read(file), 'first\nnew second\nthird\n');
-  assert.equal(await repo.git('status', '--porcelain'), '');
-});
-
-test('editor actions use the file repository, present file-only diffs and selection patches, and toggle blame', async t => {
+test('editor actions use the file repository and present file-only diffs and selection patches', async t => {
   const setup = await fixture(t);
   const local = await setup.repo('editor');
   const unrelated = await setup.repo('other');
@@ -84,22 +68,17 @@ test('editor actions use the file repository, present file-only diffs and select
   const repo = local => ({ ...local, id: local.dir, root: uri(local.dir) });
   const active = repo(unrelated);
   const owning = repo(local);
-  const registry = { active, repositories: new Map([[active.id, active], [owning.id, owning]]), onChange: () => ({ dispose() {} }) };
+  const registry = { active, repositories: new Map([[active.id, active], [owning.id, owning]]) };
   let text = saved;
-  const doc = { uri: uri(path.join(local.dir, file)), version: 1, lineCount: 7, getText: () => text,
-    lineAt: line => ({ range: { line } }) };
+  const doc = { uri: uri(path.join(local.dir, file)), version: 1, getText: () => text };
   const selection = { start: { line: 2, character: 0 }, end: { line: 3, character: 0 }, isEmpty: false };
-  let decorations, disposed = 0, changeDocument, picks;
-  const editor = { document: doc, selection, selections: [selection], setDecorations: (_key, rows) => { decorations = rows; } };
+  let picks;
+  const editor = { document: doc, selection, selections: [selection] };
   const vscode = {
-    ProgressLocation: { Window: 10 }, DecorationRangeBehavior: { ClosedClosed: 1 }, ThemeColor: class {},
-    MarkdownString: class { appendText(value) { this.value = value; return this; } },
-    workspace: { isTrusted: true, asRelativePath: () => file,
-      onDidChangeTextDocument: callback => { changeDocument = callback; return { dispose() {} }; } },
+    ProgressLocation: { Window: 10 },
+    workspace: { isTrusted: true, asRelativePath: () => file },
     window: { activeTextEditor: editor, withProgress: (_, task) => task(),
-      showQuickPick: items => { picks = items; return items[0]; },
-      createTextEditorDecorationType: () => ({ dispose: () => { disposed++; } }),
-      onDidChangeVisibleTextEditors: () => ({ dispose() {} }) }
+      showQuickPick: items => { picks = items; return items[0]; } }
   };
   const filename = require.resolve('../src/views/editorActions');
   const load = createRequire(filename), module = { exports: {} };
@@ -113,7 +92,6 @@ test('editor actions use the file repository, present file-only diffs and select
       assert.equal(options.snapshot.allRefs.find(item => item.ref === 'refs/tags/baseline').oid, root);
       return 'refs/tags/baseline';
     });
-  t.after(() => actions.dispose());
   assert.deepEqual(selectedLines(editor), { start: 3, end: 3 });
   await actions.showHistory(doc.uri, true);
   assert.equal(patches[0][1], head.slice(0, 8));
@@ -132,23 +110,15 @@ test('editor actions use the file repository, present file-only diffs and select
   assert.equal(diffs[2][2].text, '', 'the same path does not exist at the tag');
   assert.equal(diffs[2][3].text, text);
   await assert.rejects(actions.showHistory(doc.uri, true), /differs from HEAD/);
-  await actions.toggleBlame(doc.uri);
-  assert.equal(decorations.length, 7);
-  assert.equal(decorations.at(-1).hoverMessage.value, 'Uncommitted');
-  await actions.toggleBlame(doc.uri);
-  assert.equal(disposed, 1);
-  await actions.toggleBlame(doc.uri);
-  changeDocument({ document: doc, contentChanges: [{}] });
-  assert.equal(disposed, 2);
   assert.equal(registry.active, active);
 });
 
-test('the editor submenu contributes the five requested commands with a selection-only history entry', () => {
+test('the editor submenu contributes only compare and history commands with a selection-only history entry', () => {
   const { contributes } = require('../package.json');
   const entry = contributes.menus['editor/context'].find(item => item.submenu === 'git-branch.editor');
   assert.match(entry.when, /isWorkspaceTrusted && !isInDiffEditor/);
   const menu = contributes.menus[entry.submenu];
-  assert.deepEqual(menu.map(item => item.command), ['annotateFile', 'compareFileRevision', 'compareFileRef', 'showFileHistory', 'showSelectionHistory']
+  assert.deepEqual(menu.map(item => item.command), ['compareFileRevision', 'compareFileRef', 'showFileHistory', 'showSelectionHistory']
     .map(id => `git-branch.${id}`));
   assert.equal(menu.at(-1).when, 'editorHasSelection');
 });

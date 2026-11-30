@@ -38,7 +38,7 @@ function activate(context) {
       void vscode.commands.executeCommand('setContext', 'git-branch.hasMultipleRepositories', multiple);
     }
   };
-  context.subscriptions.push(registry, branches, tree, history, documents, editorActions,
+  context.subscriptions.push(registry, branches, tree, history, documents,
     vscode.workspace.registerTextDocumentContentProvider(SCHEME, documents),
     vscode.window.registerWebviewViewProvider('git-branch.log', history, { webviewOptions: { retainContextWhenHidden: true } }),
     tree.onDidChangeSelection(({ selection }) => branchActivation.selectionChanged(selection[0])),
@@ -102,7 +102,6 @@ function activate(context) {
   register('applyFiles', context => history.fileCommand('applyFiles', context));
   const connection = vscode.workspace.isTrusted ? registry.connect() : Promise.resolve(registry.unavailable(t('repo.untrusted')));
   const inEditor = action => async uri => { await connection; return action(uri); };
-  register('annotateFile', inEditor(uri => editorActions.toggleBlame(uri)));
   register('compareFileRevision', inEditor(uri => editorActions.compare(uri, false)));
   register('compareFileRef', inEditor(uri => editorActions.compare(uri, true)));
   register('showFileHistory', inEditor(uri => editorActions.showHistory(uri, false)));

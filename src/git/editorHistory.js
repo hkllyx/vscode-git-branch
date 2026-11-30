@@ -49,27 +49,6 @@ function parseLineLog(output) {
   return rows;
 }
 
-function parseBlame(output, lineCount) {
-  if (!output) return [];
-  const rows = [];
-  let row;
-  for (const line of output.split('\n')) {
-    if (!row) {
-      if (!line) continue;
-      const header = /^([a-f0-9]+) \d+ (\d+)(?: \d+)?$/.exec(line);
-      if (!header || Number(header[2]) !== rows.length + 1) throw invalidHistory();
-      row = { oid: checkedOid(header[1]) };
-    } else if (line.startsWith('\t')) {
-      rows.push(row);
-      row = undefined;
-    } else if (line.startsWith('author ')) row.author = line.slice(7);
-    else if (line.startsWith('author-time ')) row.date = Number(line.slice(12)) * 1000;
-    else if (line.startsWith('summary ')) row.subject = line.slice(8);
-  }
-  if (row || rows.length !== lineCount) throw invalidHistory();
-  return rows;
-}
-
 class EditorHistory {
   constructor(repo) {
     this.reads = repo.reads;
@@ -102,14 +81,6 @@ class EditorHistory {
     const output = await this.client.text([...LOG, '--find-renames', '--no-ext-diff', '--no-textconv',
       `--format=format:%x00${FORMAT}%x00`, `--max-count=${limit}`, '-L', `${start},${end}:${file}`, checkedOid(oid)], { signal });
     return parseLineLog(output);
-  }
-
-  async blame(oid, file, text, signal) {
-    const lines = text.split('\n').length - Number(text.endsWith('\n'));
-    if (!text) return [];
-    const args = ['-c', 'blame.ignoreRevsFile=', 'blame', '--line-porcelain', '--encoding=UTF-8',
-      ...(oid ? [checkedOid(oid)] : ['--contents', '-']), '--', file];
-    return parseBlame(await this.client.text(args, { signal, input: oid ? undefined : text }), lines);
   }
 }
 
