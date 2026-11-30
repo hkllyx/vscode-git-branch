@@ -275,6 +275,73 @@ test('update fast-forwards around non-overlapping unstaged, untracked and ignore
   await noReceipts(local);
 });
 
+async function submoduleUpdateFixture(t) {
+  const f = await fixture(t);
+  const { local, seed } = await f.remotePair();
+  const nested = await f.repo('nested');
+  const pinned = await nested.commit('pinned', { 'tracked.txt': 'pinned file\n' });
+  const checkedOut = await nested.commit('new submodule revision', { 'tracked.txt': 'new version\n' });
+  await seed.git('-c', 'protocol.file.allow=always', 'submodule', 'add', '--', nested.url, 'deps/library');
+  await seed.git('-C', 'deps/library', 'switch', '--detach', pinned);
+  const before = await seed.commit('record pinned submodule');
+  await seed.git('push', 'origin', 'main');
+  await local.git('pull', '--ff-only');
+  await local.git('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init');
+  await local.git('-C', 'deps/library', 'switch', '--detach', checkedOut);
+  await local.git('config', 'submodule.recurse', 'true');
+  return { local, seed, before, pinned, checkedOut };
+}
+
+test('update leaves an unrelated submodule checkout and its dirty files in place without stashing', async t => {
+  const { local, seed, pinned, checkedOut } = await submoduleUpdateFixture(t);
+  const next = await seed.commit('unrelated update', { 'upstream.txt': 'upstream\n' });
+  await seed.git('push', 'origin', 'main');
+  await local.write('deps/library/tracked.txt', 'nested edit\n');
+  await local.write('deps/library/untracked.txt', 'nested untracked\n');
+  await local.write('common.txt', 'parent edit\n');
+  const plan = await local.actions.prepareUpdate(localRef('main'));
+  assert.equal(plan.work.changedGitlink, true);
+  assert.equal(plan.work.staged, false);
+  const result = await local.actions.update(plan, undefined, () => assert.fail('unrelated edits must not prompt for Stash'));
+  assert.equal(result.warning, undefined, result.message);
+  assert.equal(await local.head(), next);
+  assert.equal((await local.git('rev-parse', ':deps/library')).trim(), pinned);
+  assert.equal((await local.git('-C', 'deps/library', 'rev-parse', 'HEAD')).trim(), checkedOut);
+  assert.equal(await local.read('deps/library/tracked.txt'), 'nested edit\n');
+  assert.equal(await local.read('deps/library/untracked.txt'), 'nested untracked\n');
+  assert.equal(await local.read('common.txt'), 'parent edit\n');
+  assert.equal(await local.git('stash', 'list'), '');
+  await noReceipts(local);
+});
+
+test('update does not stash when a changed submodule overlaps upstream or has a staged pointer', async t => {
+  const { local, seed, before, pinned, checkedOut } = await submoduleUpdateFixture(t);
+  const unrelated = await seed.commit('unrelated update', { 'upstream.txt': 'upstream\n' });
+  await seed.git('push', 'origin', 'main');
+  await local.git('add', '--', 'deps/library');
+  const blockedUpdate = async (target, indexPointer) => {
+    const oldStatus = await local.git('status', '--porcelain=v2', '--ignore-submodules=none');
+    const plan = await local.actions.prepareUpdate();
+    const result = await local.actions.update(plan, undefined, () => assert.fail('must not offer to stash submodules'));
+    assert.equal(result.warning, true);
+    assert.match(result.message, /local submodule changes or commit differences/);
+    assert.equal(await local.head(), before);
+    assert.equal(await local.reads.resolveCommit(remoteRef('origin/main')), target);
+    assert.equal((await local.git('rev-parse', ':deps/library')).trim(), indexPointer);
+    assert.equal((await local.git('-C', 'deps/library', 'rev-parse', 'HEAD')).trim(), checkedOut);
+    assert.equal(await local.git('status', '--porcelain=v2', '--ignore-submodules=none'), oldStatus);
+    assert.equal(await local.git('stash', 'list'), '');
+    await noReceipts(local);
+  };
+  await blockedUpdate(unrelated, checkedOut);
+
+  await local.git('restore', '--staged', '--', 'deps/library');
+  await seed.git('-C', 'deps/library', 'switch', '--detach', checkedOut);
+  const overlapping = await seed.commit('update the recorded submodule pointer');
+  await seed.git('push', 'origin', 'main');
+  await blockedUpdate(overlapping, pinned);
+});
+
 test('update restores both staged and unstaged bytes by stash OID, not by shared stash position', async t => {
   const f = await fixture(t);
   const { local, seed } = await f.remotePair();

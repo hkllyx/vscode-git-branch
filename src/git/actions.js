@@ -455,10 +455,14 @@ class GitActions {
     const overlapsUntracked = async state => pathsOverlap(work.trackedPaths,
       [...state.untrackedPaths, ...await this.reads.ignoredPaths()], ignoreCase);
     try {
-      if (work.changedGitlink || work.intentToAdd) throw new BranchError(t(work.changedGitlink ? 'git.updateSubmoduleChanged' : 'git.updateIntentToAdd'));
+      if (work.intentToAdd) throw new BranchError(t('git.updateIntentToAdd'));
       if (work.trackedPaths.length) ignoreCase ||= (await this.configValues('core.ignorecase', { bool: true })).at(-1) === 'true';
       const needsStash = work.staged || (work.trackedPaths.length > 0
         && pathsOverlap(work.trackedPaths, await this.reads.changedPaths(tip.oid, oid), ignoreCase));
+      // Gitlinks are tracked paths, so overlap (including a type change) and
+      // staged gitlinks still stop here. A non-recursive merge can leave
+      // unrelated submodule checkouts in place without putting them in a stash.
+      if (work.changedGitlink && needsStash) throw new BranchError(t('git.updateSubmoduleChanged'));
       // After a staged deletion the same path can contain a new untracked or ignored file.
       // Git's stash can record that replacement and then fail to clean the worktree.
       if (needsStash && await overlapsUntracked(work)) throw new BranchError(t('git.updateSaveBlocked'));

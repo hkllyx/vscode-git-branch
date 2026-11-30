@@ -246,7 +246,7 @@
   "git.fastForwardStateUnexpected": "已執行快轉命令，但簽出狀態不符預期。請檢查儲存庫狀態。",
   "git.pulled": "更新完成：{name} 已快轉到 {oid}。",
   "git.fastForwardUnconfirmed": "已擷取上游，遠端追蹤參照可能已更新，但無法確認本機快轉是否完成：{detail}",
-  "git.updateSubmoduleChanged": "請先處理子模組內的本機變更。擴充功能無法安全地將其存入 Stash。",
+  "git.updateSubmoduleChanged": "本次更新需要將已追蹤的變更存入 Stash。請先處理子模組的本機變更或提交差異；擴充功能不會儲藏它們。",
   "git.updateIntentToAdd": "有檔案僅標記為待新增。請先完整暫存或取消暫存，再更新分支。",
   "git.updateSaveBlocked": "未追蹤或已忽略的檔案占用了擱置本機變更所需的路徑。請先移到安全位置再試一次。",
   "git.updateStashBaseChanged": "HEAD 與擱置變更時的起點不符。",

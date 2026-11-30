@@ -246,7 +246,7 @@
   "git.fastForwardStateUnexpected": "The fast-forward command ran, but the checkout state is unexpected. Check the repository state.",
   "git.pulled": "Updated {name}: fast-forwarded to {oid}.",
   "git.fastForwardUnconfirmed": "Fetched the upstream. The remote-tracking ref may have updated, but the local fast-forward was not confirmed: {detail}",
-  "git.updateSubmoduleChanged": "Handle local submodule changes before updating. The extension cannot stash them safely.",
+  "git.updateSubmoduleChanged": "This update needs a Stash for tracked changes. Handle local submodule changes or commit differences first; the extension will not stash them.",
   "git.updateIntentToAdd": "A file is marked with intent to add. Stage it fully or unstage it before updating.",
   "git.updateSaveBlocked": "An untracked or ignored file occupies a path needed to save local changes. Move it to a safe location before retrying.",
   "git.updateStashBaseChanged": "HEAD no longer matches the saved changes.",

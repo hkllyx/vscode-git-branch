@@ -246,7 +246,7 @@
   "git.fastForwardStateUnexpected": "快进命令已执行，但检出状态异常，请核对仓库实际状态。",
   "git.pulled": "更新完成：{name} 已快进到 {oid}。",
   "git.fastForwardUnconfirmed": "已获取上游，远程跟踪引用可能已更新；本地快进未确认完成：{detail}",
-  "git.updateSubmoduleChanged": "请先处理子模块中的本地变更；扩展无法安全地将它们存入 Stash。",
+  "git.updateSubmoduleChanged": "本次更新需要将已跟踪的改动存入 Stash。请先处理子模块的本地改动或提交差异；扩展不会储藏它们。",
   "git.updateIntentToAdd": "存在仅标记为待添加的文件。请先完整暂存或取消暂存，再更新分支。",
   "git.updateSaveBlocked": "未跟踪或被忽略的文件占用了保存本地改动所需的路径。请先移到安全位置，再重试。",
   "git.updateStashBaseChanged": "HEAD 与保存改动时的起点不一致。",
