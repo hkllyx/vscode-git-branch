@@ -233,6 +233,7 @@
   "git.integrationUpToDate": "{name} 已包含来源提交。",
   "git.integrationFetchUnconfirmed": "已获取服务器分支，但未能确认整合到当前分支：{detail}",
   "git.mergePaused": "合并已停止。请在源代码管理中解决冲突，再运行 git merge --continue；如需取消，运行 git merge --abort。{detail}",
+  "git.mergeConflictSummaryFailed": "未能将冲突清单写入合并说明：{detail}",
   "git.rebasePaused": "变基已停止。请在源代码管理中解决冲突，再运行 git rebase --continue；如需取消，运行 git rebase --abort。{detail}",
   "git.merged": "已将 {oid} 合并到 {name}。",
   "git.rebased": "已将 {name} 变基到 {oid}。",

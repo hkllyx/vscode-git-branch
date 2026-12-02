@@ -233,6 +233,7 @@
   "git.integrationUpToDate": "{name} already includes the source commit.",
   "git.integrationFetchUnconfirmed": "Fetched the server branch, but could not confirm integration into the current branch: {detail}",
   "git.mergePaused": "Merge stopped. Resolve conflicts in Source Control, then continue with git merge --continue or abort with git merge --abort. {detail}",
+  "git.mergeConflictSummaryFailed": "Could not add the conflict summary to the merge message: {detail}",
   "git.rebasePaused": "Rebase stopped. Resolve conflicts in Source Control, then continue with git rebase --continue or abort with git rebase --abort. {detail}",
   "git.merged": "Merged {oid} into {name}.",
   "git.rebased": "Rebased {name} onto {oid}.",

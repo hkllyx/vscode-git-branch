@@ -591,11 +591,60 @@ class GitActions {
     checkEditors?.([]);
   }
 
-  async pausedMerge(head, source) {
+  async #mergeMessage(plan, oid) {
+    const title = `Merge branch '${plan.tip.name}' into ${plan.current.name}`;
+    const { commits, hasMore } = await this.reads.historyPage({
+      compare: { left: plan.current, right: { oid } }, compareSide: 'right', limit: 20
+    });
+    if (!commits.length) return title;
+    const items = commits.map(commit => {
+      const subject = commit.subject.replace(/[\p{Cc}\u2028\u2029]/gu, ' ').trim() || shortOid(commit.oid);
+      const excerpt = subject.match(/^.{0,240}/u)[0];
+      return `- ${excerpt}${subject.length > excerpt.length ? '…' : ''}`;
+    });
+    if (hasMore) items.push('- …');
+    return `${title}\n\nMerged commits:\n${items.join('\n')}`;
+  }
+
+  async #mergeConflictState(head, source) {
     const state = await this.reads.workingState(this.dirs.gitDir);
     if (state.operation !== 'MERGE_HEAD' || !state.conflicted || !sameHead(state.head, head)) throw changed('git.changedWork');
     const mergeHead = await fs.readFile(path.join(this.dirs.gitDir, 'MERGE_HEAD'), 'utf8');
     if (mergeHead.trim() !== source) throw changed('git.changedWork');
+    return state;
+  }
+
+  async #recordMergeConflicts(head, source, message) {
+    const state = await this.#mergeConflictState(head, source);
+    const file = path.join(this.dirs.gitDir, 'MERGE_MSG');
+    const previous = await fs.readFile(file);
+    const prefix = Buffer.from(`${message}\n`);
+    // Only replace our generated draft and Git's commented hint. Never replace
+    // a changed draft or another merge's message.
+    if (!previous.subarray(0, prefix.length).equals(prefix) ||
+        await this.client.text(['stripspace', '--strip-comments'], { input: previous.subarray(prefix.length) })) {
+      throw changed('git.changedWork');
+    }
+    const output = await this.client.text(['-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=U',
+      '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '--ignore-submodules=none', '--']);
+    const files = output.split(/\r?\n/).filter(Boolean);
+    if (!files.length) throw changed('git.changedWork');
+    const draft = `${message}\n\nConflicts:\n${files.map(name => `- ${name}`).join('\n')}\n`;
+    const temp = `${file}.${randomUUID()}.tmp`;
+    const handle = await fs.open(temp, 'wx', 0o600);
+    try {
+      try { await handle.writeFile(draft); }
+      finally { await handle.close(); }
+      const latest = await this.#mergeConflictState(head, source);
+      if (!latest.status.equals(state.status) || !(await fs.readFile(file)).equals(previous)) throw changed('git.changedWork');
+      await fs.rename(temp, file);
+    } finally {
+      await fs.unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
+  }
+
+  async pausedMerge(head, source) {
+    const state = await this.#mergeConflictState(head, source);
     // Status records index OIDs but not the current contents of conflict files.
     const patch = await this.client.buffer(['diff', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv',
       '--no-renames', '--no-relative', '--ignore-submodules=none', head.oid, '--']);
@@ -640,24 +689,31 @@ class GitActions {
         if (!await confirmRewrite?.(oid)) return { warning: true, message: t(plan.upstream ? 'git.rebaseFetchedCancelled' : 'git.rebaseCancelled') };
         await this.protectRebasePaths(plan, oid);
       }
+      const message = !rebase && !fastForward ? await this.#mergeMessage(plan, oid) : undefined;
       await this.verifyIntegration(plan, checkEditors, Boolean(plan.upstream));
       checkEditors?.(affected);
-      const args = rebase ? ['-c', 'merge.directoryRenames=false', '-c', 'rebase.updateRefs=false', 'rebase', '--merge',
-        '--no-autostash', '--no-autosquash', '--no-rebase-merges', '--no-fork-point', '--', oid]
-        : ['merge', '--ff', '--no-squash', '--commit', '--no-autostash', '--no-overwrite-ignore', '--no-edit', '--', oid];
       try {
         const options = { ...WRITE, offline: true };
         if (fastForward) await this.fastForward(oid, options);
-        else await this.client.text(['-c', 'submodule.recurse=false', '-c', 'rerere.enabled=false', ...args], options);
+        else {
+          const args = rebase ? ['-c', 'merge.directoryRenames=false', '-c', 'rebase.updateRefs=false', 'rebase', '--merge',
+            '--no-autostash', '--no-autosquash', '--no-rebase-merges', '--no-fork-point', '--', oid]
+            : ['merge', '--ff', '--no-squash', '--commit', '--no-autostash', '--no-overwrite-ignore', '--no-edit',
+              '--no-log', '-m', message, '--', oid];
+          await this.client.text(['-c', 'submodule.recurse=false', '-c', 'rerere.enabled=false', ...args], options);
+        }
       } catch (error) {
         const state = await this.reads.workingState(this.dirs.gitDir);
         if (state.conflicted || state.operation) {
           let merge;
-          if (!rebase && state.conflicted && state.operation === 'MERGE_HEAD') {
+          let detail = errorText(error);
+          if (message && state.conflicted && state.operation === 'MERGE_HEAD') {
+            try { await this.#recordMergeConflicts(plan.work.head, oid, message); }
+            catch (draftError) { detail += `\n${t('git.mergeConflictSummaryFailed', { detail: errorText(draftError) })}`; }
             // If the state cannot be captured, leave manual resolution/abort available.
             merge = await this.pausedMerge(plan.work.head, oid).catch(() => undefined);
           }
-          return { warning: true, merge, message: t(rebase ? 'git.rebasePaused' : 'git.mergePaused', { detail: errorText(error) }) };
+          return { warning: true, merge, message: t(rebase ? 'git.rebasePaused' : 'git.mergePaused', { detail }) };
         }
         throw error;
       }

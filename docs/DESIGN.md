@@ -103,8 +103,10 @@
 ### 合并、变基与拉取到当前分支
 
 - `Merge into Current` 和 `Rebase Current onto Selected` 使用所选引用的本地快照，不先 fetch。`Pull into Current Using Merge` 和 `Pull into Current Using Rebase` 只在远程条目显示：联网获取所选服务器分支的提交，再整合进**当前本地分支**。二者均不检出来源分支、不修改当前分支上游。
+- `Merge into Current` 和 `Pull into Current Using Merge` 需要创建新合并提交时，标题使用英文 `Merge branch '<来源分支>' into <当前分支>`，远程来源保留 `origin/` 等前缀。合并仍针对已固定的来源 OID。正文 `Merged commits:` 按拓扑顺序列出当前分支尚未包含的来源提交标题，最多 20 条，超出时标 `…`。不改写已有消息；已包含来源或可直接快进时不生成合并提交。
 - 需有已检出的本地分支、可用的共同祖先且没有未解决冲突或其他 Git 操作。不自动 Stash；会覆盖未跟踪或忽略文件时停止。合并、拉取合并和只需快进的变基交由 Git 保留不受影响的未暂存改动；快进按受影响路径检查未保存编辑器。真正创建合并提交时不自动纳入已暂存的改动，须先提交或储藏；真正重放提交时仍要求干净的跟踪文件及索引，并确认一次。三方合并和重放提交仍检查仓库内未保存编辑器，因为可能写入额外路径。取消联网变基不会移动当前分支，但已获取的引用可能更新。
-- 三方合并进入冲突状态后，提示选择 `Resolve Conflicts`（打开原生 Source Control，在 Merge Changes 中处理）或 `Abort Merge`。关闭提示不执行任何操作。放弃前复核当前 HEAD、`MERGE_HEAD`、Git 状态、文件差异及未保存编辑器；若状态变更或无法核对，则保留现场，不强制回滚。真正的变基冲突仍交由原生 Source Control，随后可执行 `git rebase --continue` 或 `git rebase --abort`。拉取已经获取的引用不随放弃合并回滚。
+- 三方合并进入冲突状态后，把 Git 索引中实际发生冲突的文件路径写入原生 `MERGE_MSG` 草稿的 `Conflicts:` 段。不从合并结果的 Diff 反推，不生成冲突解决说明。该段是可编辑的正文，即使最终完整采用一侧的版本，仍记录该文件曾冲突。写入前复核合并和草稿状态；若状态已变或不能写入，则保留现有草稿并提示。
+- 提示选择 `Resolve Conflicts`（打开原生 Source Control，在 Merge Changes 中处理，解决后提交草稿）或 `Abort Merge`。关闭提示不执行任何操作。放弃前复核当前 HEAD、`MERGE_HEAD`、Git 状态、文件差异及未保存编辑器；若状态变更或无法核对，则保留现场，不强制回滚。真正的变基冲突仍交由原生 Source Control，随后可执行 `git rebase --continue` 或 `git rebase --abort`。拉取已经获取的引用不随放弃合并回滚。
 
 ### 新建工作树
 
@@ -249,6 +251,8 @@
 
 - **推送流程**：静态检查及 7 项相关定向测试通过。扩展宿主模拟与临时 bare 远端覆盖单远程无提示、多远程只选一次且取消不写入、沿用不同名上游、新建或切换上游、目标无法跟踪时的部分成功，以及拒绝非快进时不改上游。待桌面验收：实际检查多远程目标选择器和推送通知。
 
+- **合并提交消息**：静态检查及 8 项相关定向测试通过。临时仓库和本地 bare 远端覆盖缓存与联网来源的各自摘要、快进保留原提交说明、真实冲突路径在 `git commit --no-edit` 后保留，以及原有的冲突处理和本地改动保护。待桌面验收：检查 VS Code 源代码管理的提交草稿与编辑、提交流程。
+
 - **Git History 仓库切换入口**：静态检查通过，确认仅移除底栏控件及其消息，保留 Branches 的仓库切换入口和底栏的活动仓库监听。待桌面验收：普通历史、进入／取消／退出比较均无仓库框；从 Branches 切换仓库后，底栏同步显示新仓库的当前分支并退出比较。
 
 - **编辑器 Git 菜单**：移除扩展的 Git Blame，不更改 VS Code 的原生 Blame 设置。静态检查和 4 项定向测试通过，覆盖剩余四项菜单、按文件定位仓库、重命名路径、未保存文本的版本对比和选区历史。未做桌面菜单验收。
@@ -307,6 +311,7 @@ VSIX 只包含扩展清单、语言资源、`src/` 的运行代码、`media/` �
 - **IDEA 多选差异**：[`VcsLogAsyncChangesTreeModel`](https://github.com/JetBrains/intellij-community/blob/2fbdaf4fb33a750436d9618c7afe830b983050a6/platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogAsyncChangesTreeModel.kt) 调用 [`VcsLogUtil.collectChanges`](https://github.com/JetBrains/intellij-community/blob/2fbdaf4fb33a750436d9618c7afe830b983050a6/platform/vcs-log/impl/src/com/intellij/vcs/log/util/VcsLogUtil.java)，再由 [`CommittedChangesTreeBrowser.zipChanges`](https://github.com/JetBrains/intellij-community/blob/2fbdaf4fb33a750436d9618c7afe830b983050a6/platform/vcs-impl/src/com/intellij/openapi/vcs/changes/committed/CommittedChangesTreeBrowser.java) 按文件合成。本扩展同样**只按文件路径首尾拼接**，不做祖先校验，只用 blob／模式比对来判断中间是否夹了未选提交的改动；分叉选集因此也能得到端点净差异。多选时不显示详情。
 - **IDEA 合并提交差异**：[`VcsLogAsyncChangesTreeModel`](https://github.com/JetBrains/intellij-community/blob/2fbdaf4fb33a750436d9618c7afe830b983050a6/platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogAsyncChangesTreeModel.kt) 的 `Show Changes from Parents` 将按父提交的完整差异追加在合并后的 `changes` 下方；本扩展默认显示折叠组。标题遵循 [`VcsLogChangesTreeComponents`](https://github.com/JetBrains/intellij-community/blob/2fbdaf4fb33a750436d9618c7afe830b983050a6/platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogChangesTreeComponents.kt)，用父提交短哈希和标题，不依赖分支名。[`VcsChangesLazilyParsedDetails.getMergedStatusInfo`](https://github.com/JetBrains/intellij-community/blob/2fbdaf4fb33a750436d9618c7afe830b983050a6/platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsChangesLazilyParsedDetails.java) 取所有父侧变更的交集。本扩展复用逐父 `git diff-tree` 的读取结果，按字节级路径取交集，保留第一父侧作为顶部两方 Diff 的左侧，不重演合并或解析提交消息里的冲突列表。
 - **IDEA 分支更新**：[`GitBranchActionsUtil.updateBranches`](https://github.com/JetBrains/intellij-community/blob/2fbdaf4fb33a750436d9618c7afe830b983050a6/plugins/git4idea/backend/src/ui/branch/GitBranchActionsUtil.kt) 区分当前分支的更新流程和未检出分支的 `remote:local` fetch。这里也区分这两种路径，但统一限制为快进，不自动更新另一个工作树的 checkout。
+- **IDEA 合并消息**：[`GitMergeOperation`](https://github.com/JetBrains/intellij-community/blob/master/plugins/git4idea/backend/src/branch/GitMergeOperation.java) 把来源分支引用交给 Git，[`GitMerger`](https://github.com/JetBrains/intellij-community/blob/master/plugins/git4idea/backend/src/merge/GitMerger.java) 完成冲突处理后从 `MERGE_MSG` 读取提交说明。本扩展继续使用固定 OID 合并，由扩展提供分支名和摘要；冲突时补充原生草稿，不接管冲突解决和提交。
 - **VS Code**：参照官方[视图贡献点](https://code.visualstudio.com/api/references/contribution-points#contributes.views)、[原生树视图](https://code.visualstudio.com/api/extension-guides/tree-view)、[内置 Git 扩展 API](https://github.com/microsoft/vscode/blob/main/extensions/git/README.md)、[内置 Diff 命令](https://code.visualstudio.com/api/references/commands)和[工作区信任](https://code.visualstudio.com/api/extension-guides/workspace-trust)。
 - **Git**：以官方 [`git rev-list`](https://git-scm.com/docs/git-rev-list)、[`git diff`](https://git-scm.com/docs/git-diff)、[`git switch`](https://git-scm.com/docs/git-switch)、[`git fetch`](https://git-scm.com/docs/git-fetch)、[`git merge`](https://git-scm.com/docs/git-merge)、[`git rebase`](https://git-scm.com/docs/git-rebase)、[`git worktree`](https://git-scm.com/docs/git-worktree) 和 [`git push`](https://git-scm.com/docs/git-push) 的语义为准。
 - **本地 GitCharm 0.10.0 VSIX**：只参考其底部独立容器和 Webview 日志的承载方式；不采用它的独立 Commit 界面，不复制实现代码或界面素材。

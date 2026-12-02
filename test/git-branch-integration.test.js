@@ -120,11 +120,15 @@ test('Merge into Current uses the cached ref; Pull Using Merge fetches and merge
   assert.equal((await local.reads.head()).ref, branch('main'));
   assert.equal(await local.reads.resolveCommit('HEAD^1'), ours);
   assert.equal(await local.reads.resolveCommit('HEAD^2'), cached);
+  assert.equal((await local.git('log', '-1', '--format=%B')).trim(),
+    "Merge branch 'origin/topic' into main\n\nMerged commits:\n- cached topic");
   assert.equal(await local.reads.resolveCommit(tracking('topic')), cached);
   const pull = await actions.integrate(await actions.prepareIntegration(tracking('topic'), 'merge', true));
   assert.equal(pull.warning, undefined, pull.message);
   assert.equal((await local.reads.head()).ref, branch('main'));
   assert.equal(await local.reads.resolveCommit('HEAD^2'), fresh);
+  assert.equal((await local.git('log', '-1', '--format=%B')).trim(),
+    "Merge branch 'origin/topic' into main\n\nMerged commits:\n- newer server topic");
   assert.equal(await local.reads.resolveCommit(tracking('topic')), fresh);
   assert.equal(await local.read('fresh.txt'), 'fresh');
   assert.deepEqual(await upstream(local, 'main'), originalUpstream);
@@ -214,6 +218,51 @@ test('Rebase prompts only for a rewrite; cancelled remote rebase keeps the fetch
   assert.equal(await local.head(), ours);
   assert.equal(await local.reads.resolveCommit(tracking('topic')), theirs);
   assert.equal(await local.git('for-each-ref', 'refs/git-branch/'), '');
+});
+
+test('fast-forward merge keeps the original commit and its message', async t => {
+  const f = await fixture(t);
+  const local = await f.repo('fast-forward-merge');
+  await local.commit('base');
+  await local.git('switch', '-c', 'topic');
+  const source = await local.commit('original subject\n\noriginal body', { 'source.txt': 'source\n' });
+  await local.git('switch', 'main');
+  const result = await local.actions.integrate(await local.actions.prepareIntegration(branch('topic'), 'merge', false));
+  assert.equal(result.warning, undefined, result.message);
+  assert.equal(await local.head(), source);
+  assert.equal((await local.git('log', '-1', '--format=%B')).trim(), 'original subject\n\noriginal body');
+});
+
+test('merge conflict summaries use actual unmerged files and survive native Git commit cleanup', async t => {
+  const f = await fixture(t);
+  const local = await f.repo('conflicted-merge-message');
+  await local.git('config', 'core.commentChar', ';');
+  await local.git('config', 'commit.cleanup', 'scissors');
+  await local.git('config', 'merge.log', '20');
+  await local.commit('shared base', { 'common file.txt': 'common\n', 'other conflict.txt': 'base\n' });
+  await local.git('switch', '-c', 'feature/topic');
+  await local.commit('add topic file', { 'new file.txt': 'topic only\n' });
+  const theirs = await local.commit('edit shared files', { 'common file.txt': 'theirs\n', 'other conflict.txt': 'theirs\n' });
+  await local.git('switch', 'main');
+  const ours = await local.commit('target changes', { 'common file.txt': 'ours\n', 'other conflict.txt': 'ours\n' });
+  const { actions } = local;
+  const result = await actions.integrate(await actions.prepareIntegration(branch('feature/topic'), 'merge', false));
+  assert.equal(result.warning, true);
+  assert.ok(result.merge, result.message);
+  const expected = `Merge branch 'feature/topic' into main\n\nMerged commits:\n- edit shared files\n- add topic file\n\nConflicts:\n- common file.txt\n- other conflict.txt`;
+  const draft = await fs.readFile(path.join(local.dirs.gitDir, 'MERGE_MSG'), 'utf8');
+  assert.equal(draft.trim(), expected, result.message);
+  assert.equal(await local.head(), ours);
+
+  // Resolving a file by keeping one side still leaves the actual conflict in the message.
+  await local.write('common file.txt', 'ours\n');
+  await local.write('other conflict.txt', 'resolved\n');
+  await local.git('add', '--', 'common file.txt', 'other conflict.txt');
+  await local.git('commit', '--no-edit');
+  assert.equal(await local.reads.resolveCommit('HEAD^1'), ours);
+  assert.equal(await local.reads.resolveCommit('HEAD^2'), theirs);
+  assert.equal((await local.git('log', '-1', '--format=%B')).trim(), expected);
+  assert.equal(await local.read('new file.txt'), 'topic only\n');
 });
 
 test('merge and rebase preserve Git conflict states and abort without losing unrelated local edits', async t => {
