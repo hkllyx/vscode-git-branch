@@ -83,7 +83,11 @@ function activate(context) {
     const selected = node ?? tree.selection[0];
     if (selected?.ref?.startsWith(HEADS)) return ui.renameBranch(selected);
   });
-  register('deleteBranch', node => ui.deleteBranch(node));
+  register('deleteBranch', node => {
+    if (node) return ui.deleteBranch(node);
+    const [selected] = tree.selection;
+    if (selected?.contextValue === 'gb-local' || selected?.contextValue === 'gb-remote') return ui.deleteBranch(selected);
+  });
   register('copyRevision', context => history.commitCommand('copyRevision', context));
   register('cherryPick', context => history.commitCommand('cherryPick', context));
   register('checkoutRevision', context => history.commitCommand('checkoutRevision', context));

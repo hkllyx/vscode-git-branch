@@ -78,7 +78,8 @@
     },
     "keybindings": [
       { "command": "git-branch.copyBranchName", "key": "ctrl+c", "mac": "cmd+c", "when": "focusedView == git-branch.branches && listFocus && !inputFocus && isWorkspaceTrusted" },
-      { "command": "git-branch.renameBranch", "key": "f2", "when": "focusedView == git-branch.branches && listFocus && !inputFocus && isWorkspaceTrusted" }
+      { "command": "git-branch.renameBranch", "key": "f2", "when": "focusedView == git-branch.branches && listFocus && !inputFocus && isWorkspaceTrusted" },
+      { "command": "git-branch.deleteBranch", "key": "delete", "when": "focusedView == git-branch.branches && listFocus && !inputFocus && isWorkspaceTrusted" }
     ],
     "menus": {
       "editor/context": [

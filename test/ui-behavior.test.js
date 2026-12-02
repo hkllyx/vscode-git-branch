@@ -439,6 +439,45 @@ test('remote checkout reports same-name conflicts without prompting and directly
   assert.deepEqual(await local.reads.head(), { ref: 'refs/heads/feature/remote', oid: initial });
 });
 
+test('Branches Del ignores other rows and deletes only the selected eligible local branch after confirmation', async t => {
+  const f = await fixture(t);
+  const local = await f.repo('branch-delete-shortcut');
+  const head = await local.commit('base', { 'base.txt': 'base\n' });
+  const ref = 'refs/heads/topic';
+  await local.git('branch', 'topic');
+  await local.git('tag', 'v1');
+  let approve = false;
+  let prompts = 0;
+  const action = await workbench(local, {
+    showWarningMessage: (title, options, button) => {
+      prompts++;
+      assert.equal(title, message('action.deleteConfirm'));
+      assert.equal(options.modal, true);
+      assert.ok(options.detail.includes(message('action.branchLabel', { name: 'topic', oid: head.slice(0, 8) })));
+      return approve ? button : undefined;
+    },
+    showErrorMessage: value => assert.fail(value),
+    showInformationMessage() {}
+  });
+  const select = (contextValue, ref) => { action.tree.selection = [{ repoId: local.url, contextValue, ref }]; };
+  await action('deleteBranch');
+  for (const [contextValue, ref] of [['gb-current', 'refs/heads/main'], ['gb-head', 'HEAD'], ['gb-tag', 'refs/tags/v1'], [undefined, undefined]]) {
+    select(contextValue, ref);
+    await action('deleteBranch');
+  }
+  assert.equal(prompts, 0);
+  select('gb-local', ref);
+  await action('deleteBranch');
+  assert.equal(prompts, 1);
+  assert.equal(await local.reads.resolveCommit(ref), head);
+  approve = true;
+  await action('deleteBranch');
+  assert.equal(prompts, 2);
+  assert.equal(await local.reads.resolveCommit(ref), undefined);
+  assert.deepEqual(await local.reads.head(), { ref: 'refs/heads/main', oid: head });
+  assert.equal(await local.reads.resolveCommit('refs/tags/v1'), head);
+});
+
 test('remote Delete confirms the exact server branch; cancel does not touch either branch', async t => {
   const f = await fixture(t);
   const { local, remote, seed, initial } = await f.remotePair();
@@ -462,11 +501,13 @@ test('remote Delete confirms the exact server branch; cancel does not touch eith
     showErrorMessage: value => assert.fail(value),
     showInformationMessage: value => notifications.push(value)
   });
-  await action('deleteBranch', 'refs/remotes/origin/topic');
+  const tracking = 'refs/remotes/origin/topic';
+  await action('deleteBranch', tracking);
   assert.equal(await remote.reads.resolveCommit(source), initial);
   assert.deepEqual(notifications, []);
   approve = true;
-  await action('deleteBranch', 'refs/remotes/origin/topic');
+  action.tree.selection = [{ repoId: local.url, ref: tracking, contextValue: 'gb-remote' }];
+  await action('deleteBranch');
   assert.equal(prompts, 2);
   assert.equal(await remote.reads.resolveCommit(source), undefined);
   assert.equal(await local.reads.resolveCommit(source), initial);
