@@ -671,27 +671,40 @@
     delete state.anchors[source];
   }
 
-  // Scope the platform Select All shortcut to the focused list, not the whole Webview.
+  // Handle shortcuts only in the focused list; editable controls keep VS Code's native behavior.
   document.addEventListener('keydown', event => {
     const target = document.activeElement;
     if (event.defaultPrevented || event.isComposing || target?.isContentEditable || target?.closest('input, textarea, select, dialog')) return;
-    const all = event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
-    const clear = event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
-    if (!all && !clear) return;
+    const modified = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    const key = event.key.toLowerCase();
+    const all = modified && key === 'a', copy = modified && key === 'c';
+    const clear = plain && key === 'escape', edit = plain && key === 'f2';
+    if (!all && !copy && !clear && !edit) return;
     const inLog = scroll.contains(target), inFiles = files.contains(target);
-    if (!inLog && !inFiles && !clear) return;
-    window.getSelection()?.removeAllRanges();
+    const source = inLog ? 'log' : inFiles ? files.dataset.tab : undefined;
+    if (edit && !inLog) return;
+    if (copy && !(inLog ? state.selectedCommits.size : state.selectedFiles[source]?.size)) return;
+    if (all || clear) window.getSelection()?.removeAllRanges();
     if (!inLog && !inFiles) return;
     event.preventDefault();
-    // The Webview window forwards bubbled keys to the VS Code workbench, which can run Select All again.
+    // Prevent the Webview window from also forwarding the shortcut to the workbench.
     event.stopPropagation();
     if (event.repeat) return;
+    if (copy) return send('copySelection', { source, revision: state.selection.revision });
+    if (edit) {
+      const [oid] = state.selectedCommits;
+      const row = state.rowsByOid.get(oid);
+      if (state.selectedCommits.size === 1 && row && !row.worktree) {
+        send('editSelectedCommit', { context: { ...baseContext('commit'), gbOid: oid } });
+      }
+      return;
+    }
     if (inLog) {
       if (all && state.meta.compare) showFileTab(false);
       if (all) send('selectAllCommits', { focusedOid: target.closest('.commit-row')?.dataset.oid });
       else send('clearCommits');
     } else {
-      const source = files.dataset.tab;
       if (!source) return;
       const anchor = all && target.closest('.file-row')?.dataset.fileId;
       if (anchor) state.anchors[source] = anchor;

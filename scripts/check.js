@@ -46,7 +46,10 @@ assert.ok(fs.existsSync(path.join(root, manifest.main)));
 assert.ok(contributes.views.scm.some(view => view.id === 'git-branch.branches'));
 assert.ok(contributes.viewsContainers.panel.some(view => view.id === 'git-branch-history'));
 assert.ok(contributes.views['git-branch-history'].some(view => view.id === 'git-branch.log' && view.type === 'webview'));
-assert.ok(!contributes.keybindings, 'This version does not define shortcuts');
+for (const binding of contributes.keybindings) {
+  assert.ok(contributedCommands.has(binding.command), `Unknown keybinding command: ${binding.command}`);
+  assert.match(binding.when, /focusedView == git-branch\.branches && listFocus && !inputFocus/);
+}
 for (const container of contributes.viewsContainers.panel) {
   assert.match(container.id, /^[0-9A-Za-z_-]+$/);
   assert.ok(/^\$\([a-z0-9-]+\)$/.test(container.icon) || fs.existsSync(path.join(root, container.icon)),

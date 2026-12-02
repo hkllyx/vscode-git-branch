@@ -2,7 +2,7 @@
   "name": "git-branch",
   "displayName": "Git Branch",
   "description": "%extension.description%",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "publisher": "hkllyx",
   "license": "MIT",
   "engines": { "vscode": "^1.85.0" },
@@ -76,6 +76,10 @@
       "scm": [{ "id": "git-branch.branches", "name": "%view.branches%" }],
       "git-branch-history": [{ "id": "git-branch.log", "name": "%view.history%", "type": "webview" }]
     },
+    "keybindings": [
+      { "command": "git-branch.copyBranchName", "key": "ctrl+c", "mac": "cmd+c", "when": "focusedView == git-branch.branches && listFocus && !inputFocus && isWorkspaceTrusted" },
+      { "command": "git-branch.renameBranch", "key": "f2", "when": "focusedView == git-branch.branches && listFocus && !inputFocus && isWorkspaceTrusted" }
+    ],
     "menus": {
       "editor/context": [
         { "submenu": "git-branch.editor", "when": "isWorkspaceTrusted && !isInDiffEditor && (resourceScheme == file || resourceScheme == vscode-remote)", "group": "5_git" }

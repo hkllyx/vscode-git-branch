@@ -27,10 +27,10 @@ async function workbench(local, window, { textDocuments = [], executed = [] } = 
   const registry = { active: repo, repositories: new Map([[repo.id, repo]]), onChange: listener => listeners.push(listener), connect: noop,
     write: (_repo, task) => task(local.actions) };
   const commands = new Map(), contextKeys = new Map();
-  const tree = { onDidChangeSelection: noop, onDidChangeVisibility: noop };
+  const tree = { selection: [], onDidChangeSelection: noop, onDidChangeVisibility: noop };
   let history;
   const vscode = {
-    env: { language: 'en' }, InputBoxValidationSeverity: { Error: 3 }, ProgressLocation: { Notification: 15 },
+    env: { language: 'en', clipboard: window.clipboard }, InputBoxValidationSeverity: { Error: 3 }, ProgressLocation: { Notification: 15 },
     QuickPickItemKind: { Separator: -1 }, ThemeIcon: class { constructor(id) { this.id = id; } },
     workspace: { isTrusted: true, textDocuments, registerTextDocumentContentProvider: noop },
     commands: { executeCommand: (command, key, value) => { if (command === 'setContext') contextKeys.set(key, value); else executed.push(command); },
@@ -96,6 +96,40 @@ test('a Branches item opens on a second activation, not a single activation or a
   assert.equal(activation.activate({ ...other, repoId: 'repo2' }, false, 1100), false);
   activation.reset();
   assert.equal(activation.activate(first, true, 1200), true);
+});
+
+test('Branches shortcuts copy the selected reference name and only rename a local branch', async t => {
+  const f = await fixture(t);
+  const local = await f.repo('branch-shortcuts');
+  const head = await local.commit('base', { 'base.txt': 'base\n' });
+  await local.git('branch', 'topic/local');
+  await local.git('update-ref', 'refs/remotes/origin/topic/local', head);
+  await local.git('tag', 'blob-tag', 'HEAD:base.txt');
+  const copied = [], inputs = [], errors = [];
+  const action = await workbench(local, {
+    clipboard: { writeText: text => copied.push(text) },
+    createInputBox: () => { const input = nameInput(); inputs.push(input); return input; },
+    showErrorMessage: text => errors.push(text), showWarningMessage: text => errors.push(text), showInformationMessage() {}
+  });
+  const { active } = action.registry;
+  active.snapshot = await local.reads.snapshot(local.dirs, true);
+  const select = ref => { action.tree.selection = [{ repoId: active.id, ref }]; };
+  for (const ref of ['refs/heads/topic/local', 'refs/remotes/origin/topic/local', 'refs/tags/blob-tag', 'HEAD', undefined]) {
+    select(ref);
+    await action('copyBranchName');
+    if (!ref?.startsWith('refs/heads/')) await action('renameBranch');
+  }
+  assert.deepEqual(copied, ['topic/local', 'origin/topic/local', 'blob-tag']);
+  assert.deepEqual(inputs, []);
+  select('refs/heads/topic/local');
+  const rename = action('renameBranch');
+  await waitFor(() => inputs[0]?.visible, 'open branch rename input');
+  assert.equal(inputs[0].value, 'topic/local');
+  inputs[0].type('topic/renamed');
+  inputs[0].submit();
+  await rename;
+  assert.equal((await local.reads.snapshot(local.dirs, false)).byRef.get('refs/heads/topic/renamed').oid, head);
+  assert.deepEqual(errors, []);
 });
 
 test('commit dates keep the local minute format in columns and use a single second-precise format elsewhere', () => {
@@ -1142,6 +1176,48 @@ test('single merge issues distinct parent Diff tokens; multi-select omits parent
   assert.equal(controller.selectionPacket.detail, undefined);
   await send('openDiff', { token: fromSide.id });
   assert.equal(opened.length, 3);
+});
+
+test('Git History shortcuts copy selected titles or file names and edit only the current single commit selection', async t => {
+  const f = await fixture(t);
+  const local = await f.repo('history-shortcuts');
+  const base = await local.commit('base title', { 'src/base.txt': 'base\n' });
+  const tip = await local.commit('tip title\n\nBody is not copied.', { 'src/tip.txt': 'tip\n' });
+  const copied = [], calls = [];
+  const vscode = { workspace: { isTrusted: true }, env: { clipboard: { writeText: text => copied.push(text) } } };
+  const { GraphController } = loadWithMocks(require.resolve('../src/panel/graphController'), { vscode });
+  const repo = { id: local.url, root: { fsPath: local.dir }, name: 'local', actions: local.actions,
+    snapshot: await local.reads.snapshot(local.dirs, false), reads: local.reads, commitCache: new Map(), filesCache: new Map() };
+  const registry = { active: repo, onChange: () => ({ dispose() {} }) };
+  const controller = new GraphController({}, registry, {}, {
+    historyCommit: (kind, _repo, _head, rows, check) => { check(); calls.push([kind, rows[0].oid]); }
+  });
+  t.after(() => controller.dispose());
+  controller.view = { visible: true, webview: { postMessage: () => true } };
+  await controller.onMessage({ type: 'ready' });
+  await waitFor(() => controller.selectionPacket?.detail?.oid === tip, 'load tip files');
+  const send = (type, data = {}) => controller.onMessage({ type, generation: controller.generation, repoId: repo.id, ...data });
+  const copy = source => send('copySelection', { source, revision: controller.selectionRevision });
+  const editContext = { gbArea: 'commit', gbRepo: repo.id, gbGeneration: controller.generation, gbRevision: controller.selectionRevision,
+    gbHeadRef: repo.snapshot.head.ref, gbHeadOid: tip, gbOid: tip };
+  await copy('log');
+  await send('editSelectedCommit', { context: { ...editContext, gbOid: base } });
+  await send('editSelectedCommit', { context: editContext });
+  const [tipFile] = controller.selectionPacket.files;
+  await send('selectFiles', { source: 'commit', ids: [tipFile.id] });
+  await copy('commit');
+  await copy('snapshot');
+  await send('selectAllCommits');
+  const ids = controller.selectionPacket.files.map(file => file.id);
+  await send('selectFiles', { source: 'commit', ids });
+  await copy('commit');
+  await send('copySelection', { source: 'log', revision: editContext.gbRevision });
+  await send('editSelectedCommit', { context: { ...editContext, gbRevision: controller.selectionRevision } });
+  await copy('log');
+  await send('clearCommits');
+  await copy('log');
+  assert.deepEqual(copied, ['tip title', 'tip.txt', 'base.txt\ntip.txt', 'tip title\nbase title']);
+  assert.deepEqual(calls, [['editMessage', tip]]);
 });
 
 test('keyboard commit selection covers all loaded rows and bounds combined diffs and writes', async t => {

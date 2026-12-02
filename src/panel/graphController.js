@@ -687,6 +687,29 @@ class GraphController {
     return this.rows.filter(row => this.selection.selected.has(row.oid));
   }
 
+  copySelection(source, revision) {
+    if (!this.canRead || this.registry.active !== this.repo || !vscode.workspace.isTrusted || revision !== this.selectionRevision) return;
+    let text;
+    if (source === 'log') {
+      text = this.displayRows().filter(row => this.selection.selected.has(row.oid)).map(row => row.subject || t('history.noSubject'));
+    } else {
+      const tokens = this.fileTokens(source);
+      if (!tokens || (source === 'snapshot' && !this.comparison)) return;
+      const selected = this.fileSelection[source];
+      text = [...tokens].filter(([id]) => selected.has(id)).map(([, file]) => file.path.slice(file.path.lastIndexOf('/') + 1));
+    }
+    if (text.length) return vscode.env.clipboard.writeText(text.join('\n'));
+  }
+
+  async editSelectedCommit(context) {
+    const oid = context?.gbOid;
+    if (this.editPrompt || this.editShortcutPending || context?.gbRevision !== this.selectionRevision ||
+      this.selection.selected.size !== 1 || !this.selection.selected.has(oid) || this.known.get(oid)?.worktree) return;
+    this.editShortcutPending = true;
+    try { return await this.commitCommand('editMessage', { ...context, webview: 'git-branch.log' }); }
+    finally { this.editShortcutPending = false; }
+  }
+
   async commitCommand(kind, context) {
     if (context?.gbArea !== 'commit') return;
     const { repo, head, check } = this.actionContext(context, 'commit');
@@ -852,6 +875,8 @@ class GraphController {
         return this.loadSelection();
       }
       case 'retrySelection': return this.loadSelection();
+      case 'copySelection': return this.copySelection(message.source, message.revision);
+      case 'editSelectedCommit': return this.editSelectedCommit(message.context);
       case 'retryComparison': return this.loadComparison();
       case 'filesLayout': {
         if (!['tree', 'list'].includes(message.layout)) return;

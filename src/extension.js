@@ -78,8 +78,11 @@ function activate(context) {
   register('pullMerge', node => ui.integrate(node, 'merge', true));
   register('pullRebase', node => ui.integrate(node, 'rebase', true));
   register('newWorktree', node => ui.newWorktree(node));
-  register('copyBranchName', node => ui.copyBranchName(node));
-  register('renameBranch', node => ui.renameBranch(node));
+  register('copyBranchName', node => ui.copyBranchName(node ?? tree.selection[0], Boolean(node)));
+  register('renameBranch', node => {
+    const selected = node ?? tree.selection[0];
+    if (selected?.ref?.startsWith(HEADS)) return ui.renameBranch(selected);
+  });
   register('deleteBranch', node => ui.deleteBranch(node));
   register('copyRevision', context => history.commitCommand('copyRevision', context));
   register('cherryPick', context => history.commitCommand('cherryPick', context));
@@ -361,13 +364,13 @@ class WorkbenchActions {
     await this.runCheckout(repo, plan);
   }
 
-  async copyBranchName(node) {
-    if (!node) return;
+  async copyBranchName(node, notify) {
+    if (!node || !/^refs\/(heads|remotes|tags)\//.test(node.ref)) return;
     const repo = await this.repo(node);
-    const { name } = await repo.actions.named(node.ref);
-    this.assertActive(repo);
+    const name = repo.snapshot.byRef.get(node.ref)?.name;
+    if (!name) return;
     await vscode.env.clipboard.writeText(name);
-    void vscode.window.showInformationMessage(t('action.branchCopied', { name }));
+    if (notify) void vscode.window.showInformationMessage(t('action.branchCopied', { name }));
   }
 
   async renameBranch(node) {

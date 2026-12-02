@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="en-US" Id="git-branch" Version="2.0.0" Publisher="hkllyx" />
+    <Identity Language="en-US" Id="git-branch" Version="2.0.1" Publisher="hkllyx" />
     <DisplayName>Git Branch</DisplayName>
     <Description xml:space="preserve">Flat branches in Source Control and a Git history panel with commit graphs and diffs.</Description>
     <Tags>git,branch,scm,source control,history,commit graph,compare,checkout,diff</Tags>
