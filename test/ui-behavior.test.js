@@ -439,6 +439,66 @@ test('remote checkout reports same-name conflicts without prompting and directly
   assert.deepEqual(await local.reads.head(), { ref: 'refs/heads/feature/remote', oid: initial });
 });
 
+test('single-remote push needs no prompts, keeps the configured target and tracks a new same-name branch', async t => {
+  const f = await fixture(t);
+  const { local, remote, initial } = await f.remotePair();
+  await local.git('branch', '--track', 'review', 'origin/main');
+  await local.git('branch', 'feature/topic');
+  await local.git('switch', 'review');
+  const reviewTip = await local.commit('advance tracked branch');
+  await local.git('switch', 'main');
+  const action = await workbench(local, {
+    showQuickPick: () => assert.fail('a single remote must not prompt for a target or tracking'),
+    createInputBox: () => assert.fail('push must not prompt for a branch name'),
+    showWarningMessage: value => assert.fail(value),
+    showErrorMessage: value => assert.fail(value), showInformationMessage() {}
+  });
+  await action('push', 'refs/heads/review');
+  assert.equal(await remote.reads.resolveCommit('refs/heads/main'), reviewTip);
+  assert.equal(await remote.reads.resolveCommit('refs/heads/review'), undefined);
+  const [review] = await local.reads.refs({ ref: 'refs/heads/review' });
+  assert.equal(review.upstream.tracking, 'refs/remotes/origin/main');
+
+  await action('push', 'refs/heads/feature/topic');
+  assert.equal(await remote.reads.resolveCommit('refs/heads/feature/topic'), initial);
+  const [topic] = await local.reads.refs({ ref: 'refs/heads/feature/topic' });
+  assert.equal(topic.upstream.tracking, 'refs/remotes/origin/feature/topic');
+});
+
+test('multi-remote push only prompts for the actual target and tracks it after pushing', async t => {
+  const f = await fixture(t);
+  const { local, remote, initial } = await f.remotePair();
+  const backup = await f.repo('backup', { bare: true });
+  await local.git('remote', 'add', 'backup', backup.url);
+  await local.git('branch', '--track', 'review', 'origin/main');
+  let approve = false;
+  let prompts = 0;
+  const action = await workbench(local, {
+    showQuickPick: (items, options) => {
+      prompts++;
+      assert.equal(options.title, message('action.pushPickRemote', { name: 'review' }));
+      assert.deepEqual(items.map(item => item.label), ['origin/main', 'backup/review']);
+      assert.equal(items[0].description, message('action.pushConfiguredUpstream'));
+      return approve ? items[1] : undefined;
+    },
+    createInputBox: () => assert.fail('push must not prompt for a branch name'),
+    showWarningMessage: value => assert.fail(value),
+    showErrorMessage: value => assert.fail(value), showInformationMessage() {}
+  });
+  const ref = 'refs/heads/review';
+  await action('push', ref);
+  assert.equal(prompts, 1);
+  assert.equal(await backup.reads.resolveCommit(ref), undefined);
+  assert.equal((await local.reads.refs({ ref }))[0].upstream.tracking, 'refs/remotes/origin/main');
+
+  approve = true;
+  await action('push', ref);
+  assert.equal(prompts, 2);
+  assert.equal(await backup.reads.resolveCommit(ref), initial);
+  assert.equal(await remote.reads.resolveCommit(ref), undefined);
+  assert.equal((await local.reads.refs({ ref }))[0].upstream.tracking, 'refs/remotes/backup/review');
+});
+
 test('Branches Del ignores other rows and deletes only the selected eligible local branch after confirmation', async t => {
   const f = await fixture(t);
   const local = await f.repo('branch-delete-shortcut');

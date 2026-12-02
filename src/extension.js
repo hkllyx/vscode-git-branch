@@ -479,27 +479,19 @@ class WorkbenchActions {
     const remotes = await actions.remotes();
     if (!remotes.length) throw new BranchError(t('action.pushRemoteRequired'));
     const preset = actions.preferredPush(tip);
-    const ordered = [...new Set([...(remotes.includes(preset?.remote) ? [preset.remote] : []), ...remotes])];
-    const choice = await vscode.window.showQuickPick(ordered.map(label => ({ label, description: label === preset?.remote ? t('action.pushConfiguredUpstream') : undefined })), {
-      title: t('action.pushPickRemote', { name: tip.name })
+    const targets = remotes.map(remote => {
+      const configured = remote === preset?.remote;
+      const name = configured ? preset.name : tip.name;
+      return { remote, name, label: `${remote}/${name}`, description: configured ? t('action.pushConfiguredUpstream') : undefined };
+    });
+    targets.sort((a, b) => Number(b.remote === preset?.remote) - Number(a.remote === preset?.remote));
+    const choice = targets.length === 1 ? targets[0] : await vscode.window.showQuickPick(targets, {
+      title: t('action.pushPickRemote', { name: tip.name }),
+      placeHolder: t('action.pushWillTrack')
     });
     if (!choice) return;
-    const remote = choice.label;
-    const name = await this.askName(repo, t('action.pushTargetFrom', { remote, source: tip.name }), remote === preset?.remote ? preset.name : tip.name, value => actions.validateName(value));
-    if (!name) return;
-    let set = false;
-    if (!preset || remote !== preset.remote || name !== preset.name) {
-      const canTrack = await actions.pushTracking(remote, HEADS + name);
-      if (canTrack) {
-        const mode = await vscode.window.showQuickPick([
-          { label: t('action.pushOnly'), setUpstream: false }, { label: t('action.pushAndTrack'), setUpstream: true }
-        ], { title: t('action.pushModeTitle', { remote, name }) });
-        if (!mode) return;
-        set = mode.setUpstream;
-      }
-    }
-    const plan = await actions.preparePush(tip, remote, name, set);
-    await this.run(repo, t('action.pushing', { name: tip.name }), git => git.push(plan));
+    const plan = await actions.preparePush(tip, choice.remote, choice.name);
+    await this.run(repo, t('action.pushing', { name: tip.name, remote: plan.remote, target: plan.name }), git => git.push(plan));
   }
 
   async historyCommit(kind, repo, head, rows, guard) {

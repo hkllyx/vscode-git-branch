@@ -691,12 +691,11 @@ class GitActions {
     } catch (error) { if (!(error instanceof BranchError)) throw error; return undefined; }
   }
 
-  async preparePush(tip, remote, name, setUpstream) {
+  async preparePush(tip, remote, name) {
     await this.validateName(name);
     const url = await this.remoteEndpoint(remote, true);
     const target = localRef(name);
-    const tracking = setUpstream ? await this.pushTracking(remote, target) : undefined;
-    if (setUpstream && !tracking) throw new BranchError(t('git.pushTrackingAmbiguous'));
+    const tracking = await this.pushTracking(remote, target);
     return { tip, remote, name, target, url, tracking };
   }
 
@@ -704,13 +703,15 @@ class GitActions {
     const before = await this.verifyTip(plan.tip);
     if (!sameUpstream(before.upstream, plan.tip.upstream)) throw changed('git.changedUpstreamConfig');
     if ((await this.remoteEndpoint(plan.remote, true)) !== plan.url) throw changed('git.changedPushUrl');
-    if (plan.tracking && await this.pushTracking(plan.remote, plan.target) !== plan.tracking) throw changed('git.changedRemoteMapping');
+    if ((await this.pushTracking(plan.remote, plan.target)) !== plan.tracking) throw changed('git.changedRemoteMapping');
     await this.verifyTip(plan.tip);
     await this.#pushSingle(plan.remote, `${plan.tip.oid}:${plan.target}`, {
       rejected: 'git.pushRejected', unconfirmed: 'git.pushUnconfirmed'
     });
     const message = t('git.pushed', { name: plan.tip.name, remote: plan.remote, target: plan.name });
-    if (!plan.tracking) return { message };
+    const upstreamWarning = detail => ({ warning: true, message: `${message}\n${t('git.upstreamSetFailed', { detail })}` });
+    if (!plan.tracking) return upstreamWarning(t('git.pushTrackingAmbiguous'));
+    if (sameUpstream(before.upstream, { remote: plan.remote, source: plan.target, tracking: plan.tracking })) return { message };
     try {
       const after = await this.verifyTip(plan.tip);
       if (!sameUpstream(after.upstream, plan.tip.upstream)) throw changed('git.changedUpstreamConfig');
@@ -718,7 +719,7 @@ class GitActions {
       await this.settingUpstream(plan.tip.name, plan.tracking);
       return { message: `${message} ${t('git.upstreamSet')}` };
     } catch (error) {
-      return { warning: true, message: `${message}\n${t('git.upstreamSetFailed', { detail: errorText(error) })}` };
+      return upstreamWarning(errorText(error));
     }
   }
 

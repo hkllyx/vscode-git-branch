@@ -490,7 +490,7 @@ test('pull leaves ignored files intact when a new commit would overwrite them', 
   await noReceipts(local);
 });
 
-test('push targets one branch, optionally sets tracking, does not push tags or edit the worktree', async t => {
+test('push targets one branch, automatically sets tracking, and does not push tags or edit the worktree', async t => {
   const f = await fixture(t);
   const { remote, local, initial } = await f.remotePair();
   await local.git('switch', '-c', 'outgoing');
@@ -502,7 +502,7 @@ test('push targets one branch, optionally sets tracking, does not push tags or e
   await local.git('config', 'push.default', 'matching');
   const { actions } = local;
   const tip = await actions.pushSource(localRef('outgoing'));
-  const plan = await actions.preparePush(tip, 'origin', 'review/outgoing', true);
+  const plan = await actions.preparePush(tip, 'origin', 'review/outgoing');
   const result = await actions.push(plan);
   assert.match(result.message, /Set the upstream/);
   assert.equal(await branchTip(remote, 'review/outgoing'), oid);
@@ -513,24 +513,41 @@ test('push targets one branch, optionally sets tracking, does not push tags or e
   assert.deepEqual(await upstream(local, 'outgoing'), { remote: 'origin', source: localRef('review/outgoing'), tracking: remoteRef('origin/review/outgoing') });
 });
 
+test('push reports a successful remote write without changing the upstream when the target is not tracked', async t => {
+  const f = await fixture(t);
+  const { remote, local, initial } = await f.remotePair();
+  await local.git('config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+  const { actions } = local;
+  const before = await upstream(local);
+  const tip = await actions.pushSource(localRef('main'));
+  const plan = await actions.preparePush(tip, 'origin', 'unmapped');
+  const result = await actions.push(plan);
+  assert.equal(result.warning, true);
+  assert.match(result.message, /Pushed main → origin\/unmapped\.\nCould not set the upstream: .*unique remote-tracking ref/);
+  assert.equal(await branchTip(remote, 'unmapped'), initial);
+  assert.deepEqual(await upstream(local), before);
+});
+
 test('push refuses stale sources, mirror/multi-target remotes and non-fast-forward updates', async t => {
   const f = await fixture(t);
   const { remote, seed, local, initial } = await f.remotePair();
   const next = await seed.commit('advance');
   await seed.git('push', 'origin', 'main');
+  await local.git('branch', 'outgoing');
   const { actions } = local;
-  const tip = await actions.pushSource(localRef('main'));
-  const plan = await actions.preparePush(tip, 'origin', 'main', false);
+  const tip = await actions.pushSource(localRef('outgoing'));
+  const plan = await actions.preparePush(tip, 'origin', 'main');
   await assert.rejects(actions.push(plan), /remote rejected the push/);
   assert.equal(await branchTip(remote), next);
+  assert.equal(await upstream(local, 'outgoing'), undefined);
   await local.git('config', 'remote.origin.mirror', 'true');
-  await assert.rejects(actions.preparePush(tip, 'origin', 'main', false), /mirror remote/);
+  await assert.rejects(actions.preparePush(tip, 'origin', 'main'), /mirror remote/);
   await local.git('config', 'remote.origin.mirror', 'false');
   await local.git('config', '--add', 'remote.origin.pushurl', remote.url);
   await local.git('config', '--add', 'remote.origin.pushurl', remote.dir);
-  await assert.rejects(actions.preparePush(tip, 'origin', 'main', false), /multiple push URLs/);
+  await assert.rejects(actions.preparePush(tip, 'origin', 'main'), /multiple push URLs/);
   await local.git('config', '--unset-all', 'remote.origin.pushurl');
-  await local.commit('change after confirmation');
+  await local.git('branch', '-f', 'outgoing', await local.commit('change before writing'));
   await assert.rejects(actions.push(plan), /branch tip changed/);
   assert.equal(await branchTip(remote), next);
   assert.equal(tip.oid, initial);
