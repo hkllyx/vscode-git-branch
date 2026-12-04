@@ -73,8 +73,8 @@ class BranchesProvider {
     return {
       repoId: repo.id, ref: item.ref, oid: item.oid, label: item.name, contextValue,
       icon, color: current ? 'charts.yellow' : undefined,
-      description: item.kind === 'tag' && !item.oid ? t('branch.nonCommit') : formatTracking(item.trackingCount),
-      tooltip: refTooltip(item.name, tracking)
+      description: item.upstreamGone ? '⚠' : item.kind === 'tag' && !item.oid ? t('branch.nonCommit') : formatTracking(item.trackingCount),
+      tooltip: [refTooltip(item.name, tracking), item.upstreamGone && t('branch.upstreamGone')].filter(Boolean).join('\n')
     };
   }
 }

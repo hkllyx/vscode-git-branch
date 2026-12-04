@@ -26,26 +26,27 @@ function parseRefs(output) {
     if (kind === 'local' && item.oid && tracking && trackStatus !== undefined) {
       const counts = /^(?:ahead (\d+)(?:, behind (\d+))?|behind (\d+)|)$/.exec(trackStatus);
       if (counts) item.trackingCount = { ahead: Number(counts[1] ?? 0), behind: Number(counts[2] ?? counts[3] ?? 0) };
+      else if (trackStatus === 'gone') item.upstreamGone = true;
     }
     return [item];
   });
 }
 
-function parseLog(output, side, withBody = false) {
+function parseLogRow([marked, parentList, author, date, subject, body], side) {
+  const oid = /^[<>-]/.test(marked) ? marked.slice(1) : marked;
+  const parents = parentList ? parentList.split(' ') : [];
+  if (!isOid(oid) || parents.some(parent => !isOid(parent))) throw new Error(t('git.invalidCommitId'));
+  const row = { oid, parents, author, date, subject, side: side === 'both' ? (marked[0] === '<' ? 'left' : 'right') : side };
+  if (body !== undefined) row.body = body;
+  return row;
+}
+
+function parseLog(output, side) {
   if (!output) return [];
   const fields = output.split('\0');
-  const width = withBody ? 6 : 5;
-  if (fields.pop() !== '' || fields.length % width) throw new Error(t('git.invalidLog'));
+  if (fields.pop() !== '' || fields.length % 5) throw new Error(t('git.invalidLog'));
   const rows = [];
-  for (let i = 0; i < fields.length; i += width) {
-    const [marked, parentList, author, date, subject, body] = fields.slice(i, i + width);
-    const oid = /^[<>-]/.test(marked) ? marked.slice(1) : marked;
-    const parents = parentList ? parentList.split(' ') : [];
-    if (!isOid(oid) || parents.some(parent => !isOid(parent))) throw new Error(t('git.invalidCommitId'));
-    const row = { oid, parents, author, date, subject, side: side === 'both' ? (marked[0] === '<' ? 'left' : 'right') : side };
-    if (withBody) row.body = body;
-    rows.push(row);
-  }
+  for (let i = 0; i < fields.length; i += 5) rows.push(parseLogRow(fields.slice(i, i + 5), side));
   return rows;
 }
 
@@ -147,4 +148,4 @@ function mappedSources(rules, tracking) {
   return [...sources];
 }
 
-module.exports = { REF_FORMAT, LOG_FORMAT, parseRefs, parseLog, parseCommit, parseRawDiff, filePath, parseFetchRules, mappedTracking, mappedSources };
+module.exports = { REF_FORMAT, LOG_FORMAT, parseRefs, parseLog, parseLogRow, parseCommit, parseRawDiff, filePath, parseFetchRules, mappedTracking, mappedSources };

@@ -1,8 +1,8 @@
 'use strict';
 
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { t } = require('../i18n');
-const { redact } = require('../util/format');
+const { redact, BranchError } = require('../util/format');
 
 const REPO_ENV = new Set([
   'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_NAMESPACE',
@@ -21,6 +21,7 @@ class GitError extends Error {
     this.auth = /authentication|permission denied \(publickey\)|terminal prompts disabled|could not read (?:username|password)|not authorized/i.test(diagnostic);
     this.rejected = /\[(?:remote )?rejected\]/i.test(diagnostic);
     this.remoteFailure = /\[remote failure\]/i.test(diagnostic);
+    this.staleRemote = /\[rejected\]\s+\(stale info\)/i.test(diagnostic);
   }
 }
 
@@ -75,6 +76,41 @@ class GitClient {
       child.stdin?.on('error', () => {});
       child.stdin?.end(input);
     });
+  }
+
+  // Stream read-only output until the caller has enough complete records.
+  async scan(args, { signal, input, timeout = 30_000 } = {}, consume) {
+    signal?.throwIfAborted();
+    const child = spawn(this.executable, ['--no-pager', ...args], {
+      cwd: this.root, windowsHide: true, env: gitEnv(true), signal
+    });
+    let failure, err = Buffer.alloc(0), timedOut = false, enough = false;
+    child.once('error', error => { failure = error; });
+    child.stderr.on('data', chunk => {
+      if (err.length < 8192) err = Buffer.concat([err, chunk.subarray(0, 8192 - err.length)]);
+    });
+    const closed = new Promise(resolve => child.once('close', resolve));
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeout);
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+    let streamError;
+    try {
+      for await (const chunk of child.stdout) {
+        signal?.throwIfAborted();
+        if (consume(chunk)) { enough = true; break; }
+      }
+    } catch (error) { streamError = error; }
+    finally {
+      if (enough || streamError) child.kill();
+      await closed;
+      clearTimeout(timer);
+    }
+    signal?.throwIfAborted();
+    if (timedOut) throw new BranchError(t('git.readTimedOut'));
+    if (failure) throw new Error(t('git.launchFailed', { reason: failure.code || t('git.startFailed') }));
+    if (streamError) throw streamError;
+    const code = await closed;
+    if (!enough && code !== 0) throw new GitError(args[0], { code, err, out: Buffer.alloc(0) });
   }
 
   async buffer(args, options) {

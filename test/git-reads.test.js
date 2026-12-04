@@ -6,6 +6,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { fixture } = require('../test-support/gitFixture');
 const { parseRawDiff } = require('../src/git/parse');
+const { t: message } = require('../src/i18n');
+const { searchHistory } = require('../src/git/historySearch');
 const { orderRefs } = require('../src/git/refs');
 const { MAX_SELECTION, HistorySelection, historyTarget, combineChanges } = require('../src/panel/historyState');
 const { GraphLayout } = require('../src/graph/layout');
@@ -303,6 +305,37 @@ test('shallow log boundaries are not treated as root commits', async t => {
   await assert.rejects(changes(shallow, tip), /parent commit .* is missing/);
 });
 
+test('streaming history preserves split Unicode fields and leaves lookahead for the next page', async () => {
+  const make = (i, author, body) => [String(i).padStart(40, '0'), '', author, '2026-12-04', `Subject ${i}`, body].join('\0') + '\0';
+  const rows = [make(1, '测试', ''), make(2, 'Other', ''), make(3, 'Other', '测试')];
+  const scan = async (args, _opts, consume) => {
+    const skip = Number(args[0].slice('--skip='.length));
+    for (const byte of Buffer.from(rows.slice(skip).join(''))) if (consume(Buffer.from([byte]))) return;
+  };
+  const options = { text: '测试', limit: 1, start: 0 };
+  const first = await searchHistory({ scan }, [], options);
+  assert.deepEqual([first.commits[0].author, first.hasMore, first.scanned], ['测试', true, 2]);
+  const second = await searchHistory({ scan }, [], { ...options, start: first.scanned });
+  assert.deepEqual([second.commits[0].subject, second.hasMore, second.scanned], ['Subject 3', false, 3]);
+});
+
+test('Diff distinguishes oversized, binary and non-UTF-8 blobs and working files', async t => {
+  const f = await fixture(t);
+  const repo = await f.repo('diff-types');
+  const samples = {
+    large: [Buffer.alloc(1024 * 1024 + 1, 65), 'git.blobTooLarge'],
+    binary: [Buffer.from([65, 0, 0, 255]), 'git.blobBinary'],
+    legacy: [Buffer.from([0xff, 0xfe, 65, 0]), 'git.blobEncoding'],
+    invalid: [Buffer.from([0xc0, 0xaf]), 'git.blobEncoding']
+  };
+  const oid = await repo.commit('preview limits', Object.fromEntries(Object.entries(samples).map(([file, [bytes]]) => [file, bytes])));
+  for (const file of await changes(repo, oid)) {
+    const expected = { message: message(samples[file.path][1]) };
+    await assert.rejects(repo.reads.blob(file.new), expected);
+    await assert.rejects(repo.reads.workingBlob(file), expected);
+  }
+});
+
 test('an absent blob in a partial clone is not downloaded by browsing', async t => {
   const f = await fixture(t);
   const server = await f.repo('promisor');
@@ -314,7 +347,7 @@ test('an absent blob in a partial clone is not downloaded by browsing', async t 
   const [oldChange] = await changes(partial, a);
   const result = await partial.client.text(['cat-file', '--batch-check'], { input: `${oldChange.new.oid}\n` });
   assert.match(result, / missing$/m);
-  await assert.rejects(partial.reads.blob(oldChange.new));
+  await assert.rejects(partial.reads.blob(oldChange.new), { message: message('git.blobMissing', { oid: oldChange.new.oid.slice(0, 8) }) });
   assert.equal(await partial.client.text(['cat-file', '--batch-check'], { input: `${oldChange.new.oid}\n` }), result);
   // The fixture remote really can serve the blob; the read path actively avoided it.
   assert.equal(await partial.client.text(['cat-file', 'blob', oldChange.new.oid], { write: true }), 'old blob');

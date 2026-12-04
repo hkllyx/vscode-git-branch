@@ -571,7 +571,60 @@ test('remote Delete confirms the exact server branch; cancel does not touch eith
   assert.equal(prompts, 2);
   assert.equal(await remote.reads.resolveCommit(source), undefined);
   assert.equal(await local.reads.resolveCommit(source), initial);
-  assert.deepEqual(notifications, ['Deleted server branch origin/topic. No local branch was deleted.']);
+  assert.deepEqual(notifications, [message('git.remoteDeleted', { remote: 'origin', name: 'topic' })]);
+});
+
+test('server deletion warns on missing upstream and only offers safely merged local tracking branches', async t => {
+  const f = await fixture(t);
+  const { local, remote, seed, initial } = await f.remotePair();
+  for (const name of ['topic', 'again']) await seed.git('push', 'origin', `HEAD:refs/heads/${name}`);
+  await local.git('fetch', 'origin');
+  await local.git('branch', 'topic'); // Same name, not a tracking branch.
+  for (const [branch, remoteBranch] of [['merged', 'topic'], ['occupied', 'topic'], ['unmerged', 'topic'], ['first', 'again'], ['second', 'again']]) {
+    await local.git('branch', '--track', branch, `origin/${remoteBranch}`);
+  }
+  await local.git('worktree', 'add', path.join(f.root, 'linked'), 'occupied');
+  await local.git('switch', 'unmerged');
+  const unique = await local.commit('do not delete');
+  await local.git('switch', 'main');
+  const prompts = [];
+  const action = await workbench(local, {
+    showWarningMessage: (title, options, button) => {
+      prompts.push({ title, ...options });
+      return title !== message('action.deleteTrackingTitle', { name: 'origin/topic' }) ? button : undefined;
+    },
+    showQuickPick: async (items, options) => {
+      assert.equal(options.canPickMany, true);
+      assert.deepEqual(items.map(item => item.label), ['first', 'second']);
+      assert.ok(items.every(item => !item.picked));
+      return [items[1]];
+    },
+    showInformationMessage: () => {}, showErrorMessage: msg => assert.fail(msg)
+  });
+  await action('deleteBranch', 'refs/remotes/origin/topic');
+  assert.equal(await remote.reads.resolveCommit('refs/heads/topic'), undefined);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1].detail, /merged/);
+  assert.doesNotMatch(prompts[1].detail, /unmerged|occupied/);
+  for (const name of ['merged', 'occupied', 'topic']) assert.equal(await local.reads.resolveCommit(`refs/heads/${name}`), initial);
+  assert.equal(await local.reads.resolveCommit('refs/heads/unmerged'), unique);
+  const snapshot = await local.reads.snapshot(local.dirs, false);
+  const item = snapshot.byRef.get('refs/heads/merged');
+  assert.equal(item.upstreamGone, true);
+  const { BranchesProvider } = loadWithMocks(require.resolve('../src/views/branchesProvider'), {
+    vscode: { TreeItemCollapsibleState: {}, EventEmitter: class {} }
+  });
+  const node = new BranchesProvider().branch({ snapshot }, item);
+  assert.equal(node.description, '⚠');
+  assert.equal(node.icon, 'git-branch');
+  assert.equal(node.tooltip, `merged\n${message('branch.upstreamLabel', { name: 'origin/topic' })}\n${message('branch.upstreamGone')}`);
+
+  await action('deleteBranch', 'refs/remotes/origin/again');
+  assert.equal(await remote.reads.resolveCommit('refs/heads/again'), undefined);
+  assert.equal(await local.reads.resolveCommit('refs/heads/first'), initial);
+  assert.equal(await local.reads.resolveCommit('refs/heads/second'), undefined);
+  assert.match(prompts.at(-1).detail, /second/);
+  assert.doesNotMatch(prompts.at(-1).detail, /first/);
 });
 
 test('normal local checkout, cached Merge and Update do not request confirmation', async t => {
@@ -1036,6 +1089,91 @@ test('history opens the working tree Diff using a host-issued file token and sav
   assert.deepEqual(controller.rows.map(row => row.oid), [`worktree:${newHead}`]);
   assert.deepEqual(controller.rows[0].graph.edges.map(edge => edge.oid), [newHead]);
   assert.equal(controller.known.has(newHead), false, 'a shared HEAD is not injected into the unique commits');
+});
+
+test('working tree comparison refreshes files and virtual rows without moving the pinned branch', async t => {
+  const f = await fixture(t);
+  const local = await f.repo('live-comparison');
+  const base = await local.commit('initial', { 'file.txt': 'initial' });
+  await local.git('branch', 'topic');
+  const repo = { id: local.url, root: { fsPath: local.dir }, name: 'local', actions: local.actions, reads: local.reads,
+    snapshot: await local.reads.snapshot(local.dirs, false), commitCache: new Map(), filesCache: new Map() };
+  const { GraphController } = loadWithMocks(require.resolve('../src/panel/graphController'), { vscode: {} });
+  const controller = new GraphController({}, { active: repo, onChange: () => ({ dispose() {} }) }, {}, {});
+  t.after(() => controller.dispose());
+  controller.ready = true;
+  controller.view = { visible: true, webview: { postMessage: () => true } };
+  const notify = async () => { repo.snapshot = await local.reads.snapshot(local.dirs, false); controller.repoChanged(); };
+  const topic = 'refs/heads/topic';
+  await controller.compareWorktree(repo, await local.actions.named(topic));
+  await waitFor(() => controller.pageLoaded && controller.comparePacket?.same, 'initial comparison is clean');
+  const { generation } = controller;
+  const send = (type, data) => controller.onMessage({ type, generation, repoId: repo.id, ...data });
+
+  await local.write('file.txt', 'saved');
+  await notify();
+  await waitFor(() => controller.comparePacket?.files?.length === 1 && controller.rows[0]?.worktree, 'show saved change');
+  const virtual = controller.rows[0].oid;
+  await send('select', { oid: virtual, mode: 'replace' });
+  await waitFor(() => controller.selectionPacket?.files?.length === 1, 'load Commit Files');
+  const oldSnapshot = controller.comparePacket.files[0].id;
+  const oldCommit = controller.selectionPacket.files[0].id;
+  await send('selectFiles', { source: 'snapshot', ids: [oldSnapshot] });
+  await send('selectFiles', { source: 'commit', ids: [oldCommit] });
+  await local.git('update-ref', topic, (await local.git('commit-tree', `${base}^{tree}`, '-p', base, '-m', 'moved topic')).trim());
+  await local.write('second.txt', 'untracked');
+  await notify();
+  await waitFor(() => controller.comparePacket?.files?.length === 2 && controller.selectionPacket?.files?.length === 2, 'refresh both file lists');
+  assert.equal(controller.comparison.left.oid, base);
+  assert.equal(controller.meta().compare.stale, true);
+  assert.equal(controller.generation, generation);
+  assert.equal(controller.selection.focus, virtual);
+  assert.equal(controller.snapshotFiles.has(oldSnapshot), false);
+  assert.equal(controller.selectionFiles.has(oldCommit), false);
+  for (const source of ['snapshot', 'commit']) {
+    const [selected] = controller.fileSelection[source];
+    assert.equal(controller.fileTokens(source).get(selected)?.path, 'file.txt');
+  }
+  await local.git('restore', '--source=HEAD', '--worktree', '--', 'file.txt');
+  await local.git('clean', '-f', '--', 'second.txt');
+  assert.deepEqual(await local.reads.worktreeFiles(base), [], 'fixture has no remaining changes');
+  await notify();
+  await waitFor(() => controller.comparePacket?.same && !controller.rows.length, 'clean worktree removes synthetic commit');
+  assert.deepEqual(controller.comparePacket.counts, { left: 0, right: 0 });
+  assert.equal(controller.selection.focus, undefined);
+  await local.write('file.txt', 'old comparison');
+  await notify();
+  await waitFor(() => controller.comparePacket?.files?.length === 1, 'show files before HEAD moves');
+  const [oldFile] = controller.comparePacket.files;
+  await local.commit('move HEAD', { 'file.txt': 'committed after comparison' });
+  await notify();
+  await assert.rejects(controller.openDiff(oldFile.id), { message: message('history.worktreeMoved') });
+  assert.equal(controller.comparison.right.oid, base);
+});
+
+test('history Diff retains open snapshots and displays submodule OIDs without reading blobs', async () => {
+  const groups = [{ tabs: [] }];
+  let onTabs;
+  const { HistoryDocuments } = loadWithMocks(require.resolve('../src/panel/historyDocuments'), { vscode: {
+    Uri: { from: ({ scheme, path }) => ({ scheme, toString: () => `${scheme}:${path}` }) },
+    window: { tabGroups: { all: groups, onDidChangeTabs: callback => { onTabs = callback; return { dispose() {} }; } },
+      showTextDocument: uri => assert.ok(!documents.provideTextDocumentContent(uri).includes('expired')) },
+    commands: { executeCommand: (_cmd, original, modified) => { groups[0].tabs.push({ input: { original, modified } }); } }
+  } });
+  const documents = new HistoryDocuments();
+  const gitlink = oid => ({ mode: '160000', oid, path: 'submodule' });
+  const before = 'a'.repeat(40), after = 'b'.repeat(40);
+  await documents.open({ reads: {} }, { path: 'submodule', old: gitlink(before), new: gitlink(after), caption: 'submodule' }, null, () => true);
+  const { original, modified } = groups[0].tabs[0].input;
+  for (let i = 0; i < 43; i++) await documents.openPatch('file', 'abc', `patch ${i}`);
+  assert.equal(documents.provideTextDocumentContent(original), message('history.submoduleCommit', { oid: before }));
+  assert.equal(documents.provideTextDocumentContent(modified), message('history.submoduleCommit', { oid: after }));
+  assert.equal(documents.documents.size, 42);
+  groups[0].tabs.pop();
+  onTabs();
+  assert.equal(documents.documents.size, 40);
+  assert.equal(documents.provideTextDocumentContent(original), message('history.expiredSnapshot'));
+  documents.dispose();
 });
 
 test('the toolbar picks either comparison endpoint and cancels drafts on dismissal or repository change', async t => {

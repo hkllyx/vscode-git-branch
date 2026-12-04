@@ -99,6 +99,12 @@ class RepoRegistry {
         this.changedRepositories();
       }));
       this.connection.push(vscode.workspace.onDidChangeWorkspaceFolders(() => this.changedRepositories()));
+      if (vscode.workspace.onDidSaveTextDocument) this.connection.push(vscode.workspace.onDidSaveTextDocument(({ uri }) => {
+        const repo = this.active;
+        if (!repo || uri.scheme !== repo.root.scheme || uri.authority !== repo.root.authority) return;
+        const relative = path.relative(repo.root.fsPath, uri.fsPath);
+        if (relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) this.schedule(repo);
+      }));
       if (api.onDidChangeState) this.connection.push(api.onDidChangeState(state => {
         this.availability = state === 'uninitialized' ? t('repo.discovering') : '';
         this.changedRepositories();

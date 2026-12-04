@@ -857,7 +857,8 @@
           state.comparison = payload;
           buildEntries();
           clearFileSelection('snapshot');
-          if (state.snapshot) state.limit = FILE_BATCH;
+          if (payload.selectedFiles) state.selectedFiles.snapshot = new Set(payload.selectedFiles);
+          else if (state.snapshot) state.limit = FILE_BATCH;
           break;
         case 'selection': {
           if (payload.revision < state.selection.revision) return;
@@ -869,7 +870,8 @@
             state.parentViews.clear();
             state.commitMenus.clear();
             clearFileSelection('commit');
-            if (!state.snapshot) state.limit = FILE_BATCH;
+            if (payload.selectedFiles) state.selectedFiles.commit = new Set(payload.selectedFiles);
+            else if (!state.snapshot) state.limit = FILE_BATCH;
           }
           state.selection = payload;
           state.selectedCommits = new Set(payload.selected);

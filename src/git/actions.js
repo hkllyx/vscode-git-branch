@@ -227,11 +227,49 @@ class GitActions {
     return { tip, upstream, name, url: await this.deleteEndpoint(upstream) };
   }
 
+  async verifyRemoteDeleteTarget(plan) {
+    if (!sameUpstream(plan.upstream, await this.mappingFor(plan.tip.ref))) throw changed('git.changedRemoteMapping');
+    if (await this.deleteEndpoint(plan.upstream) !== plan.url) throw changed('git.changedPushUrl');
+  }
+
+  async fetchDeleteTarget(plan) {
+    await this.verifyRemoteDeleteTarget(plan);
+    return this.withFetchedCommit(plan.upstream, async () => ({ message: t('git.remoteDeleteFetched', { name: plan.tip.name }) }), 'git.remoteDeleteFetchUnconfirmed');
+  }
+
+  async trackingBranchesAfterDelete(plan) {
+    const { upstream } = plan;
+    const head = await this.reads.head();
+    if (!head.oid || (await this.reads.refs({ ref: plan.tip.ref })).length) return [];
+    const refs = await this.reads.refs({ merged: head.oid });
+    const occupied = new Set((await this.#worktreeBranches()).map(worktree => worktree.ref));
+    return refs.filter(item => item.kind === 'local' && item.ref !== head.ref && !occupied.has(item.ref) && sameUpstream(item.upstream, upstream));
+  }
+
+  async deleteTrackingBranches(plan, candidates) {
+    await this.verifyRemoteDeleteTarget(plan);
+    const deleted = [], kept = [];
+    for (const tip of candidates) {
+      try {
+        const actual = await this.verifyTip(tip);
+        if (!sameUpstream(actual.upstream, plan.upstream) || (await this.reads.refs({ ref: plan.tip.ref })).length) {
+          throw changed('git.changedRemoteMapping');
+        }
+        const { oid } = await this.reads.head();
+        if (!oid || !await this.reads.isAncestor(tip.oid, oid)) throw new BranchError(t('action.deleteTrackingPolicy'));
+        await this.deleteBranch(tip);
+        deleted.push(tip.name);
+      } catch (error) { kept.push(`${tip.name}: ${errorText(error)}`); }
+    }
+    return { warning: kept.length > 0, message: kept.length
+      ? t('git.deleteTrackingPartial', { count: deleted.length, detail: kept.join('\n') })
+      : t('git.deleteTrackingDone', { count: deleted.length }) };
+  }
+
   async deleteRemote(plan) {
     const { tip, upstream, name } = plan;
     await this.verifyTip(tip);
-    if (!sameUpstream(upstream, await this.mappingFor(tip.ref))) throw changed('git.changedRemoteMapping');
-    if (await this.deleteEndpoint(upstream) !== plan.url) throw changed('git.changedPushUrl');
+    await this.verifyRemoteDeleteTarget(plan);
     await this.verifyTip(tip);
     // Exact lease: do not delete if the server branch gained (or lost) commits
     // since the confirmed snapshot. No unconditional force or mirror push.
@@ -309,14 +347,17 @@ class GitActions {
     }
   }
 
-  async #checkedOutPaths(ref) {
+  async #worktreeBranches() {
     const list = await this.client.text(['worktree', 'list', '--porcelain', '-z']);
-    const matches = [];
-    for (const record of list.split('\0\0')) {
+    return list.split('\0\0').flatMap(record => {
       const [worktree, ...fields] = record.split('\0');
-      if (worktree.startsWith('worktree ') && fields.includes(`branch ${ref}`)) matches.push(worktree.slice('worktree '.length));
-    }
-    return matches;
+      const branch = fields.find(field => field.startsWith('branch '));
+      return worktree.startsWith('worktree ') && branch ? [{ ref: branch.slice(7), directory: worktree.slice(9) }] : [];
+    });
+  }
+
+  async #checkedOutPaths(ref) {
+    return (await this.#worktreeBranches()).filter(worktree => worktree.ref === ref).map(worktree => worktree.directory);
   }
 
   async assertNotCheckedOut(tip) {
@@ -784,7 +825,9 @@ class GitActions {
       await this.client.text([...SINGLE_PUSH, ...(lease ? [`--force-with-lease=${lease}`] : []), '--', remote, refspec], NETWORK);
     } catch (error) {
       const known = error instanceof GitError && (error.rejected || error.auth) && !error.remoteFailure;
-      throw new BranchError(t(known ? rejected : unconfirmed, { detail: errorText(error) }), { warning: false, terminal: error.auth });
+      const failure = new BranchError(t(known ? rejected : unconfirmed, { detail: errorText(error) }), { warning: false, terminal: error.auth });
+      if (known && lease && error.staleRemote) failure.staleRemote = true;
+      throw failure;
     }
   }
 }

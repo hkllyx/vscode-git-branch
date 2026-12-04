@@ -7,6 +7,7 @@ const { createHash } = require('node:crypto');
 const { t } = require('../i18n');
 const { GitError } = require('./gitClient');
 const { parseRefs, parseLog, parseCommit, parseRawDiff, filePath, REF_FORMAT, LOG_FORMAT } = require('./parse');
+const { searchHistory } = require('./historySearch');
 const { regularMode, safeWorktreeFile } = require('./worktreePaths');
 const { isOid, shortOid, stripLineEnd, BranchError } = require('../util/format');
 
@@ -30,10 +31,11 @@ async function fileExists(target) {
 }
 
 function decodeText(bytes) {
-  try {
-    if (bytes.includes(0)) throw new Error('Binary');
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch { throw new BranchError(t('git.blobNotText')); }
+  const b = bytes.subarray(0, 4).toString('hex');
+  if (/^(?:fffe|feff|0000feff)/.test(b)) throw new BranchError(t('git.blobEncoding'));
+  if (bytes.includes(0)) throw new BranchError(t('git.blobBinary'));
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new BranchError(t('git.blobEncoding')); }
 }
 
 class GitReads {
@@ -62,11 +64,12 @@ class GitReads {
     return { ref: ref?.startsWith('refs/heads/') ? ref : undefined, oid };
   }
 
-  async refs({ tags = false, ref, trackingCounts = false, ...opts } = {}) {
-    const patterns = ref ? [ref] : ['refs/heads/', 'refs/remotes/', ...(tags ? ['refs/tags/'] : [])];
+  async refs({ tags = false, ref, merged, trackingCounts = false, ...opts } = {}) {
+    const patterns = ref ? [ref] : merged ? ['refs/heads/'] : ['refs/heads/', 'refs/remotes/', ...(tags ? ['refs/tags/'] : [])];
     // Git evaluates upstream:track against each ref's own configured upstream, not HEAD's upstream.
     const format = trackingCounts ? `${REF_FORMAT}%00%(upstream:track,nobracket)` : REF_FORMAT;
-    const records = parseRefs(await this.client.text(['for-each-ref', `--format=${format}`, '--', ...patterns], opts));
+    const records = parseRefs(await this.client.text(['for-each-ref', `--format=${format}`,
+      ...(merged ? [`--merged=${assertOid(merged)}`] : []), '--', ...patterns], opts));
     if (ref) return records.filter(item => item.ref === ref);
     for (const item of records) {
       if (item.needsPeel) item.oid = await this.resolveCommit(item.ref, opts);
@@ -116,23 +119,7 @@ class GitReads {
       const rows = parseLog(await this.client.text([...base, `--skip=${skip}`, `--max-count=${limit + 1}`, '--'], { signal, input }), side);
       return { commits: rows.slice(0, limit), hasMore: rows.length > limit, scanned: skip + Math.min(rows.length, limit) };
     }
-    const chunkSize = 400;
-    const matches = [];
-    let position = scan ?? 0;
-    for (;;) {
-      const chunk = parseLog(await this.client.text([...base, `--skip=${position}`, `--max-count=${chunkSize}`, '--'],
-        { signal, input }), side, true);
-      for (const { body, ...row } of chunk) {
-        if (row.subject.toLowerCase().includes(text) || body.toLowerCase().includes(text) ||
-            row.author.toLowerCase().includes(text) || row.oid.startsWith(text)) {
-          // Keep the first match after the page for the next read, even mid-chunk.
-          if (matches.length === limit) return { commits: matches, hasMore: true, scanned: position };
-          matches.push(row);
-        }
-        position++;
-      }
-      if (chunk.length < chunkSize) return { commits: matches, hasMore: false, scanned: position };
-    }
+    return searchHistory(this.client, base, { signal, input, side, text, limit, start: scan ?? 0 });
   }
 
   /** Diff of a commit against one of its parents. */
@@ -262,8 +249,12 @@ class GitReads {
     if (!side) return '';
     if (side.mode === '160000') throw new BranchError(t('git.submodulePointer', { oid: side.oid }));
     const oid = assertOid(side.oid);
-    const size = Number((await this.client.text(['cat-file', '-s', oid], { signal })).trim());
-    if (!Number.isSafeInteger(size) || size < 0 || size > MAX_BLOB) throw new BranchError(t('git.blobTooLarge'));
+    const info = (await this.client.text(['cat-file', '--batch-check'], { signal, input: `${oid}\n` })).trim();
+    if (info === `${oid} missing`) throw new BranchError(t('git.blobMissing', { oid: shortOid(oid) }));
+    const match = /^([a-f0-9]+) blob (\d+)$/.exec(info);
+    if (!match || match[1] !== oid) throw new BranchError(t('git.invalidObjectId'));
+    const size = Number(match[2]);
+    if (!Number.isSafeInteger(size) || size > MAX_BLOB) throw new BranchError(t('git.blobTooLarge'));
     return decodeText(await this.client.buffer(['cat-file', 'blob', oid], { signal, maxBuffer: MAX_BLOB + 1024 }));
   }
 

@@ -69,7 +69,7 @@ class EditorActions {
   editorText(doc) {
     const text = doc.getText();
     if (Buffer.byteLength(text) > MAX_TEXT) throw new BranchError(t('git.blobTooLarge'));
-    if (text.includes('\0')) throw new BranchError(t('git.blobNotText'));
+    if (text.includes('\0')) throw new BranchError(t('git.blobBinary'));
     return text;
   }
 

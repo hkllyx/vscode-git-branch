@@ -565,7 +565,7 @@ test('delete actually removes the server ref via its configured mapping and pres
   const { actions } = local;
   const plan = await actions.prepareRemoteDelete(tracking);
   assert.deepEqual(plan.upstream, { remote: 'origin', source, tracking });
-  assert.match((await actions.deleteRemote(plan)).message, /Deleted server branch origin\/topic\/review/);
+  assert.match((await actions.deleteRemote(plan)).message, /Deleted origin\/topic\/review on the server/);
   assert.equal(await remote.reads.resolveCommit(source), undefined);
   assert.equal(await branchTip(remote, 'cached/review'), initial, 'not the shortened tracking name');
   assert.equal(await branchTip(remote), initial, 'no other server ref is touched');
@@ -585,10 +585,13 @@ test('server deletion refuses a stale server tip and honors the server deletion 
   const plan = await local.actions.prepareRemoteDelete(tracking);
   const next = await seed.commit('changed on the server after confirmation');
   await seed.git('push', 'origin', 'topic');
-  await assert.rejects(local.actions.deleteRemote(plan), /server branch was not deleted.*stale info/s);
+  await assert.rejects(local.actions.deleteRemote(plan), { staleRemote: true });
   assert.equal(await local.reads.resolveCommit(tracking), initial);
   assert.equal(await remote.reads.resolveCommit(source), next);
-  await local.git('fetch', 'origin');
+  assert.equal((await local.actions.fetchDeleteTarget(plan)).warning, undefined);
+  assert.equal(await local.reads.resolveCommit(tracking), next);
+  assert.equal(await remote.reads.resolveCommit(source), next, 'fetch does not retry deletion');
+  assert.equal(await local.head(), initial, 'fetch does not merge');
   const protectedPlan = await local.actions.prepareRemoteDelete(tracking);
   await remote.git('config', 'receive.denyDeletes', 'true');
   await assert.rejects(local.actions.deleteRemote(protectedPlan), /server branch was not deleted.*deletion prohibited/s);

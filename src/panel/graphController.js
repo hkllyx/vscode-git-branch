@@ -9,6 +9,7 @@ const { historyMessages, locale, t } = require('../i18n');
 const { GraphLayout } = require('../graph/layout');
 const { HEADS, sameHead } = require('../git/refs');
 const { MAX_SELECTION, WORKTREE, HistorySelection, historyTarget, resolveComparisonEndpoint, comparisonRef, combineChanges, mapWithLimit } = require('./historyState');
+const { selectedFileKeys, restoreFileKeys } = require('./fileSelection');
 const { editableFileSide, repositoryVersion, canApply, MAX_PATCH_FILES } = require('../git/selectedChanges');
 const { regularMode, safeWorktreeFile } = require('../git/worktreePaths');
 const { BranchError, errorText, shortOid } = require('../util/format');
@@ -152,10 +153,13 @@ class GraphController {
     this.scanned = 0;
     this.pageError = undefined;
     this.selectionFiles = new Map();
+    this.pendingCommitFileKeys = undefined;
     this.fileSelection.commit.clear();
     this.selectionPacket = undefined;
     if (!keepSnapshot) {
       this.worktreeSnapshot = undefined;
+      this.comparisonFacts = undefined;
+      this.comparisonWorktreeVersion = undefined;
       this.snapshotFiles = new Map();
       this.fileSelection.snapshot.clear();
       this.comparePacket = undefined;
@@ -381,10 +385,11 @@ class GraphController {
     if (!this.pageLoaded && this.hasMore && !this.pageError) void this.loadPage();
     else void this.syncHistoryWorktree();
     if (this.comparison && (!this.comparePacket || this.comparePacket.loading)) void this.loadComparison();
-    if (this.rows.length && (!this.selectionPacket || this.selectionPacket.loading)) void this.loadSelection();
+    if (this.pendingCommitFileKeys) void this.loadSelection(true);
+    else if (this.rows.length && (!this.selectionPacket || this.selectionPacket.loading)) void this.loadSelection();
   }
 
-  async worktreeChanges(repo, oid, version = this.comparison ?? repo.snapshot) {
+  async worktreeChanges(repo, oid, version = repo.snapshot) {
     const current = this.worktreeSnapshot;
     if (current?.repo === repo && current.oid === oid && current.version === version && !current.request.signal.aborted) return current.pending;
     const request = this.start('worktree');
@@ -411,15 +416,41 @@ class GraphController {
   async syncHistoryWorktree() {
     const { repo, target, comparison, generation } = this;
     const snapshot = repo?.snapshot;
-    if (!this.canRead || comparison || !target?.worktreeOid || !this.pageLoaded || this.historyWorktreeVersion === snapshot) return;
-    // Status notifications can change local files without moving HEAD or invalidating a loaded page.
-    const row = await this.readWorktreeRow(repo, target.worktreeOid, snapshot).catch(() => null);
-    if (row === null || !this.canRead || this.generation !== generation || repo.snapshot !== snapshot || this.historyWorktreeVersion === snapshot) return;
-    this.historyWorktreeVersion = snapshot;
+    const side = comparison?.left.worktree ? 'left' : comparison?.right.worktree ? 'right' : undefined;
+    const oid = comparison ? side && comparison[side].oid : target?.worktreeOid;
+    if (!this.canRead || !oid || !this.pageLoaded || snapshot.head.oid !== oid ||
+        (this.historyWorktreeVersion === snapshot && (!comparison || this.comparisonWorktreeVersion === snapshot))) return;
+    if (comparison && (!this.comparisonFacts || this.requests.has('comparison'))) return;
+    if (this.syncWorktreeVersion === snapshot && this.requests.has('worktreeRefresh')) return;
+    this.syncWorktreeVersion = snapshot;
+    const request = this.start('worktreeRefresh');
+    try {
+      const [row, state] = await Promise.all([
+        this.readWorktreeRow(repo, oid, snapshot, side),
+        comparison && this.readComparisonWorktree(repo, comparison, side, snapshot, request.signal)
+      ]);
+      if (!this.active('worktreeRefresh', request) || !this.canRead || this.generation !== generation || repo.snapshot !== snapshot) return;
+      this.historyWorktreeVersion = snapshot;
+      const refreshSelection = this.updateWorktreeRow(row);
+      if (state) {
+        this.comparisonWorktreeVersion = snapshot;
+        this.publishComparison(comparison, this.comparisonFacts, state, true);
+      }
+      if (refreshSelection) void this.loadSelection(true);
+    } catch (error) {
+      if (this.active('worktreeRefresh', request) && this.canRead && this.generation === generation && repo.snapshot === snapshot) {
+        this.historyWorktreeVersion = snapshot;
+        if (comparison) this.publishComparison(comparison, this.comparisonFacts, { error: errorText(error) }, true);
+      }
+    } finally {
+      if (this.active('worktreeRefresh', request)) this.requests.delete('worktreeRefresh');
+    }
+  }
+
+  updateWorktreeRow(row) {
     const previous = this.rows[0]?.worktree ? this.rows[0] : undefined;
-    const changed = Boolean(previous) !== Boolean(row);
     const wasSelected = this.selection.selected.has(previous?.oid);
-    if (changed) {
+    if (Boolean(previous) !== Boolean(row)) {
       if (row) {
         this.rows.unshift(row);
         this.known.set(row.oid, row);
@@ -429,12 +460,12 @@ class GraphController {
       }
       this.relayout();
       if (wasSelected) {
-        this.selection.restore(this.selection.asPacket(), this.rows);
+        this.selection.restore(this.selection.asPacket(), this.displayRows());
         this.selectionPacket = undefined;
       }
       this.sendReset();
     }
-    if (wasSelected) void this.loadSelection();
+    return wasSelected;
   }
 
   layoutFor(row) { return this.sideLayouts[row.side] || this.layout; }
@@ -462,10 +493,10 @@ class GraphController {
         const side = comparison?.left.worktree ? 'left' : comparison?.right.worktree ? 'right' : undefined;
         const oid = comparison ? side && comparison[side].oid : target?.worktreeOid;
         // A failed local diff must not prevent valid Git history from loading.
-        const row = await this.readWorktreeRow(repo, oid, comparison ?? snapshot, side).catch(() => undefined);
+        const row = await this.readWorktreeRow(repo, oid, snapshot, side).catch(() => null);
         if (!this.active('page', request)) return;
         if (row) rows.push(row);
-        if (!comparison) this.historyWorktreeVersion = snapshot;
+        if (row !== null) this.historyWorktreeVersion = snapshot;
       }
       for (const commit of commits) rows.push({ ...commit, shallowBoundary: snapshot.shallowRoots?.has(commit.oid) });
       for (const row of rows) row.graph = this.layoutFor(row).append(row);
@@ -541,7 +572,10 @@ class GraphController {
 
   toClient(file, tokens, caption) {
     const id = String(++this.changeId);
-    tokens.set(id, { ...file, caption });
+    const { comparison } = this;
+    const worktreeHead = file.workingTree ? (comparison?.left.worktree ? comparison.left.oid
+      : comparison?.right.worktree ? comparison.right.oid : this.repo.snapshot.head.oid) : undefined;
+    tokens.set(id, { ...file, caption, worktreeHead });
     return { id, path: file.path, pathKey: file.pathKey,
       from: file.status === 'R' || file.status === 'C' ? file.old?.path : undefined,
       status: file.status, submodule: file.old?.mode === '160000' || file.new?.mode === '160000',
@@ -551,8 +585,11 @@ class GraphController {
     };
   }
 
-  async loadSelection() {
+  async loadSelection(preserveFiles = false) {
     this.cancel('diff');
+    const pendingKeys = this.pendingCommitFileKeys;
+    const kept = preserveFiles ? pendingKeys ?? selectedFileKeys(this.selectionFiles, this.fileSelection.commit) : undefined;
+    this.pendingCommitFileKeys = kept;
     this.selectionFiles.clear();
     this.fileSelection.commit.clear();
     this.cancel('commitMenu');
@@ -573,8 +610,11 @@ class GraphController {
     const selected = state.selected.length === 1 ? state.selected : this.rows.filter(row => this.selection.selected.has(row.oid)).map(row => row.oid);
     const multi = selected.length > 1;
     let processed = 0;
-    publish({ loading: true, total: selected.length, processed });
     try {
+      const publishProgress = () => {
+        if (!preserveFiles) publish({ loading: true, total: selected.length, processed });
+      };
+      publishProgress();
       const items = await mapWithLimit(selected, 4, signal, async oid => {
         const row = this.known.get(oid);
         let commit, files, parentGroups, error;
@@ -587,7 +627,7 @@ class GraphController {
             ({ files, parentGroups } = await this.readFiles(repo, oid, commit, signal, !multi));
           }
         } catch (failure) { if (signal.aborted) throw failure; error = errorText(failure); }
-        if (this.active('selection', request)) publish({ loading: true, total: selected.length, processed: ++processed });
+        if (this.active('selection', request)) { processed++; publishProgress(); }
         return { row, commit, files, parentGroups, error };
       });
       if (!this.active('selection', request)) return;
@@ -610,12 +650,45 @@ class GraphController {
         const change = { ...file, baseOid: oid, afterOid: focus.row.oid, parentGroup: oid };
         return this.toClient(change, this.selectionFiles, caption(change));
       }) }));
-      publish({ detail, failures, files, parentGroups, total: selected.length });
+      const selectedFiles = restoreFileKeys(this.selectionFiles, kept);
+      this.fileSelection.commit = new Set(selectedFiles);
+      publish({ detail, failures, files, parentGroups, total: selected.length, ...(preserveFiles ? { selectedFiles } : {}) });
     } catch (error) {
       if (this.active('selection', request)) publish({ failures: [errorText(error)] });
     } finally {
-      if (this.active('selection', request)) this.requests.delete('selection');
+      if (this.active('selection', request)) {
+        this.pendingCommitFileKeys = undefined;
+        this.requests.delete('selection');
+      }
     }
+  }
+
+  async readComparisonWorktree(repo, comparison, side, snapshot, signal) {
+    const { left, right } = comparison;
+    const other = side === 'left' ? right : left;
+    const local = this.worktreeChanges(repo, comparison[side].oid, snapshot);
+    const [diff, changes] = await Promise.allSettled([left.oid === right.oid ? local : repo.reads.worktreeFiles(other.oid, { signal }), local]);
+    return { files: diff.status === 'fulfilled' ? diff.value : undefined,
+      error: diff.status === 'rejected' ? errorText(diff.reason) : undefined,
+      worktreeError: changes.status === 'rejected' ? errorText(changes.reason) : undefined,
+      worktreeSide: side, hasChanges: changes.status === 'fulfilled' && changes.value.length > 0 };
+  }
+
+  publishComparison(comparison, facts, state, preserveFiles = false) {
+    const { left, right } = comparison;
+    const label = endpoint => endpoint.worktree ? endpoint.name : shortOid(endpoint.oid);
+    const caption = `${label(left)} → ${label(right)}`;
+    const counts = facts.counts && { ...facts.counts };
+    if (counts && state.hasChanges) counts[state.worktreeSide]++;
+    const kept = preserveFiles ? selectedFileKeys(this.snapshotFiles, this.fileSelection.snapshot) : undefined;
+    this.snapshotFiles.clear();
+    const files = state.files?.map(file => this.toClient(left.worktree ? reverseWorktreeChange(file) : file, this.snapshotFiles, caption));
+    const selectedFiles = restoreFileKeys(this.snapshotFiles, kept);
+    this.fileSelection.snapshot = new Set(selectedFiles);
+    const packet = this.comparePacket = { files, error: state.error, graphError: facts.graphError || state.worktreeError, counts,
+      same: left.oid === right.oid && Boolean(files && !files.length), common: facts.common,
+      ...(preserveFiles ? { selectedFiles } : {}) };
+    this.send('comparison', packet);
   }
 
   async loadComparison() {
@@ -624,32 +697,25 @@ class GraphController {
     this.snapshotFiles.clear();
     this.fileSelection.snapshot.clear();
     const request = this.start('comparison');
-    const publish = packet => { this.comparePacket = packet; this.send('comparison', packet); };
-    publish({ loading: true });
+    this.comparePacket = { loading: true };
+    this.send('comparison', this.comparePacket);
     const { left, right } = comparison;
     const opts = { signal: request.signal };
+    const snapshot = repo.snapshot;
     const side = left.worktree ? 'left' : right.worktree ? 'right' : undefined;
-    const other = side === 'left' ? right : left;
-    const local = side ? this.worktreeChanges(repo, comparison[side].oid, comparison) : Promise.resolve([]);
-    const fileDiff = !side ? repo.reads.branchFiles(left.oid, right.oid, opts)
-      : left.oid === right.oid ? local : repo.reads.worktreeFiles(other.oid, opts);
-    const [diff, counts, ancestor, changes] = await Promise.allSettled([
-      fileDiff, repo.reads.divergence(left.oid, right.oid, opts), repo.reads.commonAncestor(left.oid, right.oid, opts), local
+    const [diff, counts, ancestor] = await Promise.allSettled([
+      side ? this.readComparisonWorktree(repo, comparison, side, snapshot, request.signal)
+        : repo.reads.branchFiles(left.oid, right.oid, opts).then(files => ({ files })),
+      repo.reads.divergence(left.oid, right.oid, opts), repo.reads.commonAncestor(left.oid, right.oid, opts)
     ]);
     if (!this.active('comparison', request)) return;
-    const label = endpoint => endpoint.worktree ? endpoint.name : shortOid(endpoint.oid);
-    const caption = `${label(left)} → ${label(right)}`;
-    const counted = counts.status === 'fulfilled' ? { ...counts.value } : undefined;
-    if (counted && side && changes.status === 'fulfilled' && changes.value.length) counted[side]++;
-    publish({
-      files: diff.status === 'fulfilled' ? diff.value.map(file => this.toClient(left.worktree ? reverseWorktreeChange(file) : file, this.snapshotFiles, caption)) : undefined,
-      error: diff.status === 'rejected' ? errorText(diff.reason) : undefined,
-      graphError: [counts, ancestor, changes].map(result => result.status === 'rejected' ? errorText(result.reason) : undefined).find(Boolean),
-      counts: counted,
-      same: left.oid === right.oid && diff.status === 'fulfilled' && !diff.value.length,
-      common: ancestor.status === 'fulfilled' ? ancestor.value : undefined
-    });
+    this.comparisonFacts = { counts: counts.status === 'fulfilled' ? counts.value : undefined,
+      graphError: [counts, ancestor].map(result => result.status === 'rejected' ? errorText(result.reason) : undefined).find(Boolean),
+      common: ancestor.status === 'fulfilled' ? ancestor.value : undefined };
+    this.comparisonWorktreeVersion = snapshot;
+    this.publishComparison(comparison, this.comparisonFacts, diff.status === 'fulfilled' ? diff.value : { error: errorText(diff.reason) });
     this.requests.delete('comparison');
+    if (side) void this.syncHistoryWorktree();
   }
 
   async openDiff(token) {
@@ -658,8 +724,10 @@ class GraphController {
     const change = tokens.get(token);
     const repo = this.repo;
     if (!change || change.ambiguous || !repo) return;
+    const worktreeCurrent = () => !change.worktreeHead || repo.snapshot?.head.oid === change.worktreeHead;
+    if (!worktreeCurrent()) throw new BranchError(t('history.worktreeMoved'));
     const request = this.start('diff');
-    const current = () => this.active('diff', request) && tokens.get(token) === change && this.registry.active === repo;
+    const current = () => this.active('diff', request) && tokens.get(token) === change && this.registry.active === repo && worktreeCurrent();
     try { await this.documents.open(repo, change, request.signal, current); }
     catch (error) { if (current()) throw error; }
     finally { if (this.active('diff', request)) this.requests.delete('diff'); }

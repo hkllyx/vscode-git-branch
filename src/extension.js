@@ -6,6 +6,7 @@ const { configureLocale, t } = require('./i18n');
 const { RepoRegistry } = require('./model/repoModel');
 const { BranchesProvider } = require('./views/branchesProvider');
 const { BranchActivation } = require('./views/branchActivation');
+const { deleteRemoteBranch } = require('./views/branchDeletion');
 const { EditorActions } = require('./views/editorActions');
 const { refSections, sectionRefs, refAppearance } = require('./views/refPresentation');
 const { GraphController } = require('./panel/graphController');
@@ -320,7 +321,7 @@ class WorkbenchActions {
     }, action) === action;
   }
 
-  async run(repo, title, task, { notify = true } = {}) {
+  async run(repo, title, task, { notify = true, onError = error => this.report(error, repo) } = {}) {
     try {
       this.assertActive(repo);
       const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: false },
@@ -328,7 +329,7 @@ class WorkbenchActions {
       if (result.warning) { if (!result.merge) void vscode.window.showWarningMessage(result.message); }
       else if (notify) void vscode.window.showInformationMessage(result.message);
       return result;
-    } catch (error) { await this.report(error, repo); }
+    } catch (error) { await onError(error); }
   }
 
   async create(node) {
@@ -393,12 +394,7 @@ class WorkbenchActions {
     if (!node) return;
     const repo = await this.repo(node);
     if (node.ref.startsWith('refs/remotes/')) {
-      const plan = await repo.actions.prepareRemoteDelete(node.ref);
-      if (await this.confirm(repo, t('action.deleteRemoteConfirm'), [
-        t('action.deleteRemoteLabel', { remote: plan.upstream.remote, ref: plan.upstream.source, oid: shortOid(plan.tip.oid) }),
-        t('action.deleteRemotePolicy')
-      ], t('action.deleteButton'))) await this.run(repo, t('action.deleting', { name: plan.tip.name }), git => git.deleteRemote(plan));
-      return;
+      return deleteRemoteBranch(this, repo, node.ref, vscode.window);
     }
     const tip = await repo.actions.branchToManage(node.ref);
     if (await this.confirm(repo, t('action.deleteConfirm'), [
